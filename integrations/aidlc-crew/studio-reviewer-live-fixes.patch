@@ -1,0 +1,334 @@
+diff --git a/backend/studio/crew_reviewer.py b/backend/studio/crew_reviewer.py
+index db49866..873568d 100644
+--- a/backend/studio/crew_reviewer.py
++++ b/backend/studio/crew_reviewer.py
+@@ -12,6 +12,9 @@ import time
+ from pathlib import Path
+ from typing import TYPE_CHECKING
+ 
++from .constants import MAX_JSON_BYTES
++from .security import bounded_read
++
+ if TYPE_CHECKING:
+     from .projection import IntentSnapshot
+     from .sessions import BindingView, HostBridge, SlotView
+@@ -111,10 +114,21 @@ def publish_completion(data_dir: Path, snap: IntentSnapshot, binding: BindingVie
+     if len(rows) != 2 or len(bound) != 1 or path.exists():
+         return False
+     run_id = bound[0].fields["Agent ID"]
+-    row = host.reviewer_completion(slot.key, since_ts=rows[0].timestamp, run_id=run_id, reviewer=REVIEWER,
+-                                   review_file=review_file)
++    row = host.reviewer_completion(slot.key, since_ts=rows[0].timestamp, run_id=run_id, reviewer=REVIEWER)
+     if row is None:
+         return False
++    # App data is under <Crew home>/apps/<app>/data. Use the same host record
++    # the AI-DLC adoption hook checks, since the completion task is truncated.
++    raw = bounded_read(data_dir.parents[2] / "subagents" / run_id / "state.json", MAX_JSON_BYTES)
++    try:
++        run = json.loads(raw) if raw is not None else None
++        if (not isinstance(run, dict) or run.get("id") != run_id or run.get("agent") != REVIEWER
++                or run.get("parent_session") != slot.session_key
++                or Path(run["cwd"]).resolve(strict=True) != Path(snap.canonical_path)
++                or not isinstance(run.get("task"), str) or review_file not in run["task"]):
++            return False
++    except (KeyError, OSError, RuntimeError, TypeError, ValueError):
++        return False
+     try:
+         _write(path, {
+             "parent": slot.session_key, "parentAcp": parent_acp, "repo": snap.canonical_path, "space": snap.space,
+diff --git a/backend/studio/sessions.py b/backend/studio/sessions.py
+index 3e8f8a8..9bf726d 100644
+--- a/backend/studio/sessions.py
++++ b/backend/studio/sessions.py
+@@ -381,23 +381,21 @@ class HostBridge:
+                    and _at_or_after(row.get("ts"), since_ts))
+         return list(islice(matches, cap))
+ 
+-    def reviewer_completion(self, slot_key: str, *, since_ts: str, run_id: str, reviewer: str,
+-                            review_file: str) -> TranscriptRow | None:
++    def reviewer_completion(self, slot_key: str, *, since_ts: str, run_id: str, reviewer: str) -> TranscriptRow | None:
+         """The host's successful single-worker completion of the run Crew's receipt bound to this request.
+ 
+-        The run id is the one AI-DLC's dispatch row recorded from the admission receipt; the reviewer and the
+-        review file the brief named must agree with it.
++        The run id comes from the admission receipt. The row carries only a task preview;
++        the publisher checks the full brief in Crew's run record.
+         """
+         since = _instant(since_ts)
+-        if since is None or not review_file or not re.fullmatch(r"[0-9a-f]{16}", run_id):
++        if since is None or not re.fullmatch(r"[0-9a-f]{16}", run_id):
+             return None
+         for row in self.recent_rows(slot_key, since_ts=since_ts, roles=("subagent",), limit=100):
+             timestamp = _instant(row.ts)
+             completion = row.meta.get("subagentCompletion")
+             if (timestamp is not None and timestamp >= since and isinstance(completion, Mapping)
+                     and completion.get("kind") == "single" and completion.get("outcome") == "ok"
+-                    and completion.get("agentId") == run_id and completion.get("agentName") == reviewer
+-                    and review_file in _text(completion.get("task"))):
++                    and completion.get("agentId") == run_id and completion.get("agentName") == reviewer):
+                 return row
+         return None
+ 
+diff --git a/payload/aidlc-kiro/.kiro/hooks/aidlc-crew-reviewer-dispatch.ts b/payload/aidlc-kiro/.kiro/hooks/aidlc-crew-reviewer-dispatch.ts
+index cdef347..d7f16c5 100644
+--- a/payload/aidlc-kiro/.kiro/hooks/aidlc-crew-reviewer-dispatch.ts
++++ b/payload/aidlc-kiro/.kiro/hooks/aidlc-crew-reviewer-dispatch.ts
+@@ -93,7 +93,14 @@ function reserve(projectDir: string, event: CrewDispatchEvent): void {
+   withAuditLock(projectDir, () => {
+     const open = openRequest(projectDir, event.session_id);
+     const input = event.tool_input ?? {};
+-    const stray = Object.keys(input).filter((key) => !CREW_SPAWN_FIELDS.has(key));
++    // KAS appends its partial-input validation metadata to rawInput. It is
++    // outside the spawn arguments and has no bearing on the review checks.
++    const meta = input._meta;
++    const kasMeta = typeof meta === "object" && meta !== null && !Array.isArray(meta) &&
++      Object.keys(meta).length === 3 && "_isValid" in meta && meta._isValid === true &&
++      "_activePath" in meta && Array.isArray(meta._activePath) &&
++      "_completedPaths" in meta && Array.isArray(meta._completedPaths) && meta._completedPaths.every(Array.isArray);
++    const stray = Object.keys(input).filter((key) => !CREW_SPAWN_FIELDS.has(key) && !(key === "_meta" && kasMeta));
+     if (stray.length > 0) throw new Refusal(`a reviewer dispatch takes only ${[...CREW_SPAWN_FIELDS].join(", ")}; not ${stray.join(", ")}`);
+     if (input.agent !== open.request.reviewer) throw new Refusal(`only ${open.request.reviewer} may be dispatched for this request`);
+     const task = input.task;
+diff --git a/payload/aidlc-kiro/.kiro/tools/aidlc-log.ts b/payload/aidlc-kiro/.kiro/tools/aidlc-log.ts
+index 5c2ea63..96f9f9d 100644
+--- a/payload/aidlc-kiro/.kiro/tools/aidlc-log.ts
++++ b/payload/aidlc-kiro/.kiro/tools/aidlc-log.ts
+@@ -13,7 +13,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSy
+ import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { appendAuditEntry, appendAuditEntryUnlocked } from "./aidlc-audit.ts";
+-import { crewVerdictEvidence } from "./aidlc-crew-review.ts";
++import { CREW_REVIEWER, CREW_SPAWN_TOOL, CREW_STAGE, crewVerdictEvidence } from "./aidlc-crew-review.ts";
+ import { prepareReviewCopy, removeReviewCopy, sweepReviewCopies } from "./aidlc-kiro-review-copy.ts";
+ import {
+   askedQuestionFields,
+@@ -4644,6 +4644,12 @@ function handleReview(args: string[]): void {
+     // The reviewer is told which files another open piece of work in this
+     // folder claims, as the build was, so it raises no finding about them.
+     const otherWork = workspaceStage ? otherOpenWorkClaims(pd, flags.stage) : [];
++    const crewDispatch = flags.stage === CREW_STAGE && flags.reviewer === CREW_REVIEWER &&
++      !flags.unit && !dispatchAgent && reviewFile && requestId
++      ? { tool: CREW_SPAWN_TOOL, arguments: {
++        agent: CREW_REVIEWER, cwd: pd, task: `Write the review only to ${reviewFile}\nReview request: ${requestId}\n`,
++      } }
++      : null;
+     console.log(JSON.stringify({
+       emitted: "REVIEW_REQUESTED",
+       stage: flags.stage,
+@@ -4659,7 +4665,9 @@ function handleReview(args: string[]): void {
+         recordVerdict,
+         dispatchAgent,
+         otherWork.length > 0 ? otherWorkNote(otherWork, "review") : undefined,
+-      ),
++      ) + (crewDispatch ? ` If ${CREW_SPAWN_TOOL} is mounted, use crewDispatch instead of the native subagent. ` +
++        "Keep its arguments and append the normal reviewer brief to task without changing the review file or " +
++        "request id. Add no other arguments. End the turn after admission and wait for Crew's completion." : ""),
+       ...(retried ? { retry: "pending-request" } : {}),
+       ...(upgraded ? { upgrade: "legacy-request" } : {}),
+       ...(recovery ? { recovery } : {}),
+@@ -4667,6 +4675,7 @@ function handleReview(args: string[]): void {
+       requestId,
+       reviewFile,
+       recordVerdict,
++      ...(crewDispatch ? { crewDispatch } : {}),
+       ...(dispatchAgent !== null ? { dispatchAgent } : {}),
+       ...(swarmUnit && swarmUnit.swarmUnit === flags.unit
+         ? { test_command: swarmUnitTestCommand(flags.unit) }
+diff --git a/payload/manifest.json b/payload/manifest.json
+index 987bc3f..1f9e1b7 100644
+--- a/payload/manifest.json
++++ b/payload/manifest.json
+@@ -13,7 +13,7 @@
+     8
+   ],
+   "stageCount": 33,
+-  "payloadDigest": "ca441ad1c80ca20f28c42837c5fb9e9159005c223121e2666092108c138e9f67",
++  "payloadDigest": "44a2d715f457b6a29df32dec03922bfb4b566bfafd8a2f02724a136647ea6f36",
+   "fileCount": 376,
+   "mergeTargets": {
+     ".kiro/settings/cli.json": {
+@@ -552,8 +552,8 @@
+     },
+     {
+       "path": ".kiro/hooks/aidlc-crew-reviewer-dispatch.ts",
+-      "sha256": "7b8f0f51149388bfde461bf2830300e1f9ef073a015ad50730554ceed11380e8",
+-      "size": 10915,
++      "sha256": "958986c1c6b145cd52ff0dfdffe68c8fba3819185f796a7809696ac13f3f288a",
++      "size": 11490,
+       "ownership": "framework"
+     },
+     {
+@@ -1740,8 +1740,8 @@
+     },
+     {
+       "path": ".kiro/tools/aidlc-log.ts",
+-      "sha256": "717021b7511a9494b8aaa5e7e34409bcd6262d346434c11d946a2dd66e57305a",
+-      "size": 257317,
++      "sha256": "73101d036122f157a8ae376deabdf94c5865443ea2dba8854df89ad1d97c2b8f",
++      "size": 258086,
+       "ownership": "framework"
+     },
+     {
+diff --git a/tests/test_payload_crew_reviewer_flow.py b/tests/test_payload_crew_reviewer_flow.py
+index 43ec396..742b405 100644
+--- a/tests/test_payload_crew_reviewer_flow.py
++++ b/tests/test_payload_crew_reviewer_flow.py
+@@ -21,6 +21,7 @@ from test_payload_engine_questions import BUN, PAYLOAD, SESSION, _env, agent_wri
+ REVIEWER = "aidlc-architecture-reviewer-agent"
+ TOOL = "@kirocrew-core/spawn_run"
+ RUN = "0123456789abcdef"
++KAS_META = {"_isValid": True, "_activePath": [], "_completedPaths": [["agent"], ["cwd"], ["task"]]}
+ REVIEW = """## Review
+ 
+ **Verdict:** READY
+@@ -133,7 +134,7 @@ def verdict_hook(review) -> None:
+     crew(review, {"hook_event_name": "preToolUse", "tool_name": "shell", "tool_input": {"command": command}})
+ 
+ 
+-def host_completes(review, clock, monkeypatch, *, outcome="ok", agent=REVIEWER, run=RUN, task=None, count=1) -> bool:
++def host_completes(review, clock, monkeypatch, *, outcome="ok", agent=REVIEWER, run=RUN, count=1) -> bool:
+     """Studio's side: the host's recorded completion row, read by its own bridge, handed over by its own code."""
+     crew_reviewer = CT.studio_module("crew_reviewer")
+     reader = CT.studio_module("aidlc_reader").AidlcReader(clock)
+@@ -142,7 +143,8 @@ def host_completes(review, clock, monkeypatch, *, outcome="ok", agent=REVIEWER,
+                  intent_dir=record.name, audit=reader.read_audit(review.root, "default", record.name))
+     dispatch = next(e for e in snapshot.audit.events if e.event == "SUBAGENT_DISPATCHED")
+     completion = {"kind": "single", "outcome": outcome, "agentId": run, "agentName": agent,
+-                  "task": task if task is not None else f"Review. Write {review.request['reviewFile']}"}
++                  "task": f"Review. Write {review.request['reviewFile']}"[:100]}
++    assert ".review.md" not in completion["task"], "the host keeps only a preview"
+     host = CT.studio_module("sessions").HostBridge(clock, logging.getLogger(__name__))
+     monkeypatch.setattr(host, "_raw_rows", lambda key: [
+         {"role": "subagent", "ts": dispatch.timestamp, "meta": {"subagentCompletion": dict(completion)}}] * count)
+@@ -152,17 +154,21 @@ def host_completes(review, clock, monkeypatch, *, outcome="ok", agent=REVIEWER,
+                                             S(session_key="dashboard:slot", key="slot"), SESSION, host)
+ 
+ 
+-def crew_record(review, parent="dashboard:slot", run=RUN) -> None:
++def crew_record(review, parent="dashboard:slot", run=RUN, task=None, cwd=None) -> None:
+     """Crew's own state.json of the run: who it was, for whom, on what."""
+     state = review.home / "subagents" / run / "state.json"
+     state.parent.mkdir(parents=True, exist_ok=True)
+-    state.write_text(json.dumps({"id": run, "agent": REVIEWER, "parent_session": parent, "cwd": str(review.root),
+-                                 "task": review.request["reviewFile"], "provider": "kas"}))
++    state.write_text(json.dumps({"id": run, "agent": REVIEWER, "parent_session": parent,
++                                 "cwd": str(review.root if cwd is None else cwd),
++                                 "task": task if task is not None else review.request["reviewFile"], "provider": "kas"}))
+ 
+ 
+ def test_one_reviewer_run_is_reserved_under_the_audit_lock_and_everything_else_is_refused(review):
+     stray = {"model": "x"}
+     spawn(review, code=2, **stray)
++    spawn(review, code=2, _meta=KAS_META, include_memory=True)
++    spawn(review, code=2, _meta={**KAS_META, "model": "x"})
++    spawn(review, code=2, _meta=KAS_META, task="Review it, with no file named.")
+     spawn(review, code=2, agent="aidlc-developer-agent")
+     spawn(review, code=2, task="Review it, with no file named.")
+     spawn(review, code=2, task="x" * 5001 + review.request["reviewFile"])
+@@ -173,8 +179,12 @@ def test_one_reviewer_run_is_reserved_under_the_audit_lock_and_everything_else_i
+     assert "SUBAGENT_DISPATCHED" not in names(review), "nothing was reserved by a refused or foreign call"
+ 
+     # Two conductors' calls at once: the audit lock lets exactly one through.
++    dispatch = review.request["crewDispatch"]
++    assert dispatch["tool"] == TOOL and set(dispatch["arguments"]) == {"agent", "cwd", "task"}
++    assert review.request["reviewFile"] in dispatch["arguments"]["task"]
++    assert review.request["requestId"] in dispatch["arguments"]["task"]
+     call = json.dumps({"hook_event_name": "preToolUse", "cwd": str(review.root), "session_id": SESSION, "tool_name": TOOL,
+-                       "tool_input": {"agent": REVIEWER, "task": review.request["reviewFile"], "cwd": str(review.root)}})
++                       "tool_input": {**dispatch["arguments"], "_meta": KAS_META}})
+     adapter = [BUN, ".kiro/tools/aidlc.ts", "engine", "adapter", "kiro", "crew-reviewer"]
+     procs = [subprocess.Popen(adapter, cwd=review.root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               env=_env(), text=True) for _ in range(4)]
+@@ -199,11 +209,19 @@ def test_the_verdict_waits_for_a_completion_the_host_vouched_for_and_names_the_r
+     # Failed, other agent, other request's file, two runs, no dispatch, no Crew record, a run Crew recorded as someone else's.
+     assert not host_completes(review, clock, monkeypatch, outcome="failed")
+     assert not host_completes(review, clock, monkeypatch, agent="aidlc-developer-agent")
+-    assert not host_completes(review, clock, monkeypatch, task="Review some other file")
+     assert not host_completes(review, clock, monkeypatch, run="fedcba9876543210"), "another run of the same file"
++    assert not host_completes(review, clock, monkeypatch), "the run's state record is required"
++    crew_record(review, task="Review some other file")
++    assert not host_completes(review, clock, monkeypatch)
++    crew_record(review, parent="dashboard:other")
++    assert not host_completes(review, clock, monkeypatch)
++    crew_record(review, cwd=review.root.parent)
++    assert not host_completes(review, clock, monkeypatch)
+     assert not (review.home / "apps").exists() or not list((review.home / "apps").rglob("*.done.json"))
+ 
++    crew_record(review)
+     assert host_completes(review, clock, monkeypatch)
++    (review.home / "subagents" / RUN / "state.json").unlink()
+     verdict_hook(review)
+     assert "SUBAGENT_COMPLETED" not in names(review), "Crew has no record of that run"
+     crew_record(review, parent="dashboard:other")
+@@ -230,9 +248,9 @@ def test_a_review_file_changed_after_the_host_saw_it_is_marked_edited(review, cl
+     spawn(review)
+     admit(review)
+     review.file.write_text(REVIEW)
++    crew_record(review)
+     assert host_completes(review, clock, monkeypatch)
+     review.file.write_text(REVIEW + "\nEdited later.\n")
+-    crew_record(review)
+     verdict_hook(review)
+     verdict(review)
+     [(_, completed)] = [r for r in rows(review) if r[0] == "REVIEW_COMPLETED"]
+@@ -295,8 +313,8 @@ def test_the_receipt_binds_the_run_and_only_that_run_can_complete_the_request(re
+     crew_record(review, run="fedcba9876543210")
+     verdict_hook(review)
+     assert "SUBAGENT_COMPLETED" not in names(review)
+-    assert host_completes(review, clock, monkeypatch)
+     crew_record(review)
++    assert host_completes(review, clock, monkeypatch)
+     verdict_hook(review)
+     [(_, done)] = [r for r in rows(review) if r[0] == "SUBAGENT_COMPLETED"]
+     assert done["Agent ID"] == RUN
+@@ -307,6 +325,7 @@ def test_a_handoff_for_another_run_than_the_bound_one_is_not_adopted(review, clo
+     spawn(review)
+     admit(review)
+     review.file.write_text(REVIEW)
++    crew_record(review)
+     assert host_completes(review, clock, monkeypatch)
+     done = next((review.home / "apps").rglob("*.done.json"))
+     other = "fedcba9876543210"
+@@ -422,8 +441,8 @@ def test_single_stage_engine_refuses_review_without_summary_confirmation(tmp_pat
+     verdict(review, code=1)
+     assert not host_completes(review, clock, monkeypatch, run="fedcba9876543210")
+     assert not host_completes(review, clock, monkeypatch, outcome="failed")
+-    assert host_completes(review, clock, monkeypatch)
+     crew_record(review)
++    assert host_completes(review, clock, monkeypatch)
+     verdict_hook(review)
+     done = verdict(review)
+     assert json.loads(done.stdout)["emitted"] == "REVIEW_COMPLETED"
+diff --git a/tests/test_sessions.py b/tests/test_sessions.py
+index 39b61c5..800ae14 100644
+--- a/tests/test_sessions.py
++++ b/tests/test_sessions.py
+@@ -531,13 +531,13 @@ def test_reviewer_completion_requires_matching_host_terminal_evidence(bridge, mo
+     run = "0123456789abcdef"
+     rows = [
+         {"role": "subagent", "ts": TS, "meta": {"subagentCompletion": {
+-            "kind": "single", "outcome": "ok", "agentId": run, "agentName": "reviewer", "task": "Write review/1.md now"}}},
++            "kind": "single", "outcome": "ok", "agentId": run, "agentName": "reviewer", "task": "A truncated brief"}}},
+     ]
+     monkeypatch.setattr(bridge, "_raw_rows", lambda key: rows)
+-    match = lambda: bridge.reviewer_completion(SLOT, since_ts=TS, run_id=run, reviewer="reviewer", review_file="review/1.md")
++    match = lambda: bridge.reviewer_completion(SLOT, since_ts=TS, run_id=run, reviewer="reviewer")
+     assert match() is not None
+     for field, value in (("kind", "batch"), ("outcome", "failed"), ("agentId", "fedcba9876543210"),
+-                         ("agentName", "other"), ("task", "Write review/2.md")):
++                         ("agentName", "other")):
+         completion = rows[0]["meta"]["subagentCompletion"]
+         original = completion[field]
+         completion[field] = value
+@@ -548,9 +548,8 @@ def test_reviewer_completion_requires_matching_host_terminal_evidence(bridge, mo
+     rows[0]["role"] = "subagent"
+     rows[0]["ts"] = "invalid"
+     assert match() is None
+-    assert bridge.reviewer_completion(SLOT, since_ts="invalid", run_id=run, reviewer="reviewer", review_file="review/1.md") is None
+-    assert bridge.reviewer_completion(SLOT, since_ts=TS, run_id=run, reviewer="reviewer", review_file="") is None
+-    assert bridge.reviewer_completion(SLOT, since_ts=TS, run_id="not-a-run", reviewer="reviewer", review_file="review/1.md") is None
++    assert bridge.reviewer_completion(SLOT, since_ts="invalid", run_id=run, reviewer="reviewer") is None
++    assert bridge.reviewer_completion(SLOT, since_ts=TS, run_id="not-a-run", reviewer="reviewer") is None
+     rows[0]["ts"] = TS
+     other = {"subagentCompletion": {**rows[0]["meta"]["subagentCompletion"], "agentId": "fedcba9876543210"}}
+     rows.insert(0, dict(rows[0], meta=other))
