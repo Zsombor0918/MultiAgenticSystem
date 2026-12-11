@@ -2,7 +2,7 @@
 
 A reusable, TARS-inspired AI development system built by assembling existing Kiro Crew capabilities and compatible skills, agent profiles, routing policies, and monitoring components. It should work across software projects, including KovacsTrader.
 
-**Status (2026-12-11):** The Todo reviewer pilot reached its domain-design approval gate. The Crew and Studio patches now connect ordinary AI-DLC specialists to Crew's managed spawn and completion, with the existing human gates. A separate calculator project is the next live check for the automatic model selection, served models and credits. See the [integration record](integrations/aidlc-crew/README.md) and [trial steps](docs/NEXT_STEP.md).
+**Status (2026-12-11):** The Todo reviewer pilot reached its domain-design approval gate. The Crew and Studio patches now connect ordinary AI-DLC specialists to Crew's managed spawn and completion, with the existing human gates. The calculator fixture in CrewLab is the next live check for the automatic model selection, served models and credits. See the [integration record](integrations/aidlc-crew/README.md) and [trial steps](docs/NEXT_STEP.md).
 
 **Kiro Crew is our chosen foundation.** Reuse native features first, then existing Crew apps/extensions, then compatible external components, and add custom code only for uncovered gaps. AI-DLC Studio is the first extension being trialled; native Spec Builder/Code Review Sage and portable specialist libraries remain alternatives for demonstrated gaps.
 
