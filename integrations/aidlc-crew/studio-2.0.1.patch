@@ -12,11 +12,11 @@ index 64e18ff..9f71702 100644
        "routes": "backend.routes:register_routes",
 diff --git a/backend/studio/crew_reviewer.py b/backend/studio/crew_reviewer.py
 new file mode 100644
-index 0000000..873568d
+index 0000000..4efdbc7
 --- /dev/null
 +++ b/backend/studio/crew_reviewer.py
-@@ -0,0 +1,153 @@
-+"""Expose just the current stage-review scope to the Crew permission hook."""
+@@ -0,0 +1,181 @@
++"""Expose the current workflow scope and attest completed runs to the Crew permission hook."""
 +
 +from __future__ import annotations
 +
@@ -45,39 +45,49 @@ index 0000000..873568d
 +
 +def pending_request(snap: IntentSnapshot, binding: BindingView) -> tuple[str, str] | None:
 +    """The one open stage review request of the reviewer, as ``(request id, review file)``."""
-+    pending: dict[str, str] = {}
-+    if snap.stable and snap.audit.complete and not (binding.archived or binding.paused):
-+        single_workflow = f"single-stage:{STAGE}"
-+        single_start = None
-+        for event in snap.audit.events:
-+            if event.fields.get("Stage") == STAGE and event.fields.get("Workflow") == single_workflow:
-+                if event.event == "STAGE_STARTED":
-+                    single_start = event
-+                elif event.event == "STAGE_COMPLETED":
-+                    single_start = None
-+        for event in snap.audit.events:
-+            fields = event.fields
-+            request_id = fields.get("Request Id", "")
-+            if not re.fullmatch(r"review:[0-9a-f]{32}", request_id):
-+                continue
-+            if event.event == "REVIEW_COMPLETED":
-+                pending.pop(request_id, None)
-+            elif event.event == "REVIEW_REQUESTED" and (
-+                fields.get("Stage") == STAGE and fields.get("Reviewer") == REVIEWER
-+                and not fields.get("Unit")
-+                and ((not fields.get("Workflow") and snap.stage == STAGE)
-+                     or (fields.get("Workflow") == single_workflow and single_start is not None
-+                         and event.shard == single_start.shard and event.pos > single_start.pos))
-+            ):
-+                review_file = fields.get("Review File", "")
-+                iteration = fields.get("Iteration", "")
-+                request_suffix = request_id.removeprefix("review:")
-+                if re.fullmatch(r"[1-9][0-9]*", iteration) and re.fullmatch(
-+                    rf"\.aidlc-engine/reviews/domain-design/stage/[0-9a-f]{{16}}/{iteration}\.{request_suffix}\.review\.md",
++    review = _pending_review(snap, binding)
++    return (review[0], review[1]) if review else None
++
++
++def _pending_review(snap: IntentSnapshot, binding: BindingView) -> tuple[str, str, str] | None:
++    pending: dict[str, tuple[str, str, str]] = {}
++    if not snap.stable or not snap.audit.complete or binding.archived or binding.paused:
++        return None
++    single_workflow = f"single-stage:{STAGE}"
++    single_start = None
++    for event in snap.audit.events:
++        fields = event.fields
++        stage = fields.get("Stage", "")
++        workflow = fields.get("Workflow")
++        if stage == STAGE and workflow == single_workflow:
++            if event.event == "STAGE_STARTED":
++                single_start = event
++            elif event.event == "STAGE_COMPLETED":
++                single_start = None
++        request_id = fields.get("Request Id", "")
++        if not re.fullmatch(r"review:[0-9a-f]{32}", request_id):
++            continue
++        if event.event == "REVIEW_COMPLETED":
++            pending.pop(request_id, None)
++        elif event.event == "REVIEW_REQUESTED" and (
++            (not workflow and snap.stage == stage)
++            or (stage == STAGE and workflow == single_workflow and single_start is not None
++                and event.shard == single_start.shard and event.pos > single_start.pos)
++        ):
++            reviewer = fields.get("Reviewer", "")
++            review_file = fields.get("Review File", "")
++            iteration = fields.get("Iteration", "")
++            suffix = request_id.removeprefix("review:")
++            if (reviewer in (REVIEWER, "aidlc-product-lead-agent")
++                and re.fullmatch(r"[a-z0-9-]+", stage)
++                and re.fullmatch(r"[1-9][0-9]*", iteration)
++                and re.fullmatch(
++                    rf"\.aidlc-engine/reviews/{stage}/(?:stage|units/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)/"
++                    rf"[0-9a-f]{{16}}/{iteration}\.{suffix}\.review\.md",
 +                    review_file,
-+                ):
-+                    pending[request_id] = review_file
-+    return next(iter(pending.items())) if len(pending) == 1 else None
++                )):
++                pending[request_id] = (request_id, review_file, reviewer)
++    return next(iter(pending.values())) if len(pending) == 1 else None
 +
 +
 +def _write(path: Path, payload: dict, *, exclusive: bool = False) -> None:
@@ -101,15 +111,14 @@ index 0000000..873568d
 +    """Project the existing binding and audit. The app manifest seals this directory for agents."""
 +    directory = data_dir / SCOPE_DIR
 +    path = directory / (hashlib.sha256(slot.session_key.encode()).hexdigest() + ".json")
-+    request = pending_request(snap, binding)
-+    if not parent_acp or request is None:
++    if not parent_acp or not snap.stable or not snap.audit.complete or binding.archived or binding.paused:
 +        path.unlink(missing_ok=True)
 +        return
-+    request_id, review_file = request
++    request = _pending_review(snap, binding)
 +    _write(path, {
 +        "parent": slot.session_key, "parentAcp": parent_acp, "repo": snap.canonical_path,
-+        "space": snap.space, "intent": snap.intent_dir, "requestId": request_id, "reviewFile": review_file,
-+        # An unmounted repo, deleted binding or detached host stops refreshing the scope.
++        "space": snap.space, "intent": snap.intent_dir,
++        **({"requestId": request[0], "reviewFile": request[1], "reviewer": request[2]} if request else {}),
 +        "expiresAt": int((time.time() + 30) * 1000),
 +    })
 +
@@ -121,18 +130,34 @@ index 0000000..873568d
 +    The host row is the one ``HostBridge.reviewer_completion`` matches to the request. Only the link AI-DLC
 +    cannot see for itself is kept: which Crew run ended well for which request, and the review file as it was left.
 +    """
-+    request = pending_request(snap, binding)
-+    if not parent_acp or request is None:
++    if not parent_acp or not snap.stable or not snap.audit.complete or binding.archived or binding.paused:
 +        return False
-+    request_id, review_file = request
-+    path = data_dir / SCOPE_DIR / f"{request_id.removeprefix('review:')}.done.json"
++    review = _pending_review(snap, binding)
++    requests: list[tuple[str, str | None, str, str | None]] = [(*review, None)] if review else []
++    completed = {e.fields.get("Request Id") for e in snap.audit.events if e.event == "SUBAGENT_COMPLETED"}
++    for row in snap.audit.events:
++        fields = row.fields
++        request_id = fields.get("Request Id", "")
++        if (row.event == "SUBAGENT_DISPATCHED" and fields.get("Dispatch") == "crew"
++            and not fields.get("Agent ID") and re.fullmatch(r"work:[0-9a-f]{32}", request_id)
++            and request_id not in completed and fields.get("Agent Type")
++            and fields.get("Parent ACP") == parent_acp and fields.get("Stage") == snap.stage
++            and re.fullmatch(r"[0-9a-f]{64}", fields.get("Brief SHA256", ""))):
++            requests.append((request_id, None, fields["Agent Type"], fields["Brief SHA256"]))
++    return any(_publish_run(data_dir, snap, slot, parent_acp, host, *request) for request in requests)
++
++
++def _publish_run(data_dir: Path, snap: IntentSnapshot, slot: SlotView, parent_acp: str,
++                 host: HostBridge, request_id: str, review_file: str | None, reviewer: str,
++                 brief_hash: str | None) -> bool:
++    path = data_dir / SCOPE_DIR / f"{request_id.split(':', 1)[1]}.done.json"
 +    rows = [e for e in snap.audit.events if e.event == "SUBAGENT_DISPATCHED"
 +            and e.fields.get("Request Id") == request_id and e.fields.get("Dispatch") == "crew"]
 +    bound = [e for e in rows if re.fullmatch(r"[0-9a-f]{16}", e.fields.get("Agent ID", ""))]
 +    if len(rows) != 2 or len(bound) != 1 or path.exists():
 +        return False
 +    run_id = bound[0].fields["Agent ID"]
-+    row = host.reviewer_completion(slot.key, since_ts=rows[0].timestamp, run_id=run_id, reviewer=REVIEWER)
++    row = host.reviewer_completion(slot.key, since_ts=rows[0].timestamp, run_id=run_id, reviewer=reviewer)
 +    if row is None:
 +        return False
 +    # App data is under <Crew home>/apps/<app>/data. Use the same host record
@@ -140,19 +165,22 @@ index 0000000..873568d
 +    raw = bounded_read(data_dir.parents[2] / "subagents" / run_id / "state.json", MAX_JSON_BYTES)
 +    try:
 +        run = json.loads(raw) if raw is not None else None
-+        if (not isinstance(run, dict) or run.get("id") != run_id or run.get("agent") != REVIEWER
++        if (not isinstance(run, dict) or run.get("id") != run_id or run.get("agent") != reviewer
 +                or run.get("parent_session") != slot.session_key
 +                or Path(run["cwd"]).resolve(strict=True) != Path(snap.canonical_path)
-+                or not isinstance(run.get("task"), str) or review_file not in run["task"]):
++                or not isinstance(run.get("task"), str)
++                or (review_file is not None and review_file not in run["task"])
++                or (brief_hash is not None and hashlib.sha256(run["task"].encode()).hexdigest() != brief_hash)):
 +            return False
 +    except (KeyError, OSError, RuntimeError, TypeError, ValueError):
 +        return False
 +    try:
 +        _write(path, {
 +            "parent": slot.session_key, "parentAcp": parent_acp, "repo": snap.canonical_path, "space": snap.space,
-+            "intent": snap.intent_dir, "requestId": request_id, "reviewFile": review_file, "reviewer": REVIEWER,
++            "intent": snap.intent_dir, "requestId": request_id, "reviewFile": review_file, "reviewer": reviewer,
 +            "runId": run_id,
-+            "digest": review_file_digest(Path(snap.canonical_path), snap.space, snap.intent_dir, review_file),
++            **({"digest": review_file_digest(Path(snap.canonical_path), snap.space, snap.intent_dir, review_file)}
++               if review_file is not None else {"briefSha256": brief_hash}),
 +        }, exclusive=True)
 +    except FileExistsError:
 +        return False
@@ -182,7 +210,7 @@ index d38f0c8..ce1a77d 100644
  from .projection import (
      ERROR_BURST_COUNT, ERROR_BURST_WINDOW_SECS, UNCERTAIN_STATUSES, breaker_key, run_unavailable_reason,
 @@ -731,6 +732,15 @@ class Reconciler:
- 
+
          binding = await self._s.sessions.get(repo.repo_id, space, intent_dir)
          slot = self._s.host.slot(binding.slot_key) if binding.slot_key else None
 +        if (slot is not None and binding.session_key == slot.session_key
@@ -212,7 +240,7 @@ index ebd1746..9bf726d 100644
 @@ -358,6 +359,14 @@ class HostBridge:
              return False
          return _same_dir(_text(getattr(view, "project", "")), _realpath(canonical_path))
- 
+
 +    def crew_reviewer_parent_acp(self, slot: SlotView) -> str:
 +        """The host's actual ACP session, distinct from the dashboard's logical key."""
 +        sessions = getattr(self._state, "sessions", None)
@@ -227,7 +255,7 @@ index ebd1746..9bf726d 100644
 @@ -372,6 +381,24 @@ class HostBridge:
                     and _at_or_after(row.get("ts"), since_ts))
          return list(islice(matches, cap))
- 
+
 +    def reviewer_completion(self, slot_key: str, *, since_ts: str, run_id: str, reviewer: str) -> TranscriptRow | None:
 +        """The host's successful single-worker completion of the run Crew's receipt bound to this request.
 +
@@ -249,8 +277,197 @@ index ebd1746..9bf726d 100644
      def last_turn_error(self, slot_key: str) -> TranscriptRow | None:
          """The error the slot's last turn stopped on, or ``None``: a retry KiroCrew is still making is not one,
          and any later prompt or reply means the conversation went on past it. Process memory, like
+diff --git a/payload/aidlc-kiro/.kiro/agents/aidlc-architect-agent.json b/payload/aidlc-kiro/.kiro/agents/aidlc-architect-agent.json
+index 25aa4d7..f9b18da 100644
+--- a/payload/aidlc-kiro/.kiro/agents/aidlc-architect-agent.json
++++ b/payload/aidlc-kiro/.kiro/agents/aidlc-architect-agent.json
+@@ -112,6 +112,16 @@
+   ],
+   "hooks": {
+     "preToolUse": [
++      {
++        "matcher": "fs_write",
++        "command": "bun .kiro/tools/aidlc.ts engine adapter kiro crew-worker-scope; exit $LASTEXITCODE",
++        "timeout_ms": 10000
++      },
++      {
++        "matcher": "execute_bash",
++        "command": "bun .kiro/tools/aidlc.ts engine adapter kiro crew-worker-scope; exit $LASTEXITCODE",
++        "timeout_ms": 10000
++      },
+       {
+         "matcher": "execute_bash",
+         "command": "bun .kiro/tools/aidlc.ts engine adapter kiro state-transition-guard aidlc-architect-agent; exit $LASTEXITCODE",
+diff --git a/payload/aidlc-kiro/.kiro/agents/aidlc-architecture-reviewer-agent.json b/payload/aidlc-kiro/.kiro/agents/aidlc-architecture-reviewer-agent.json
+index c102278..6da89d2 100644
+--- a/payload/aidlc-kiro/.kiro/agents/aidlc-architecture-reviewer-agent.json
++++ b/payload/aidlc-kiro/.kiro/agents/aidlc-architecture-reviewer-agent.json
+@@ -111,6 +111,16 @@
+   ],
+   "hooks": {
+     "preToolUse": [
++      {
++        "matcher": "fs_write",
++        "command": "bun .kiro/tools/aidlc.ts engine adapter kiro crew-worker-scope; exit $LASTEXITCODE",
++        "timeout_ms": 10000
++      },
++      {
++        "matcher": "execute_bash",
++        "command": "bun .kiro/tools/aidlc.ts engine adapter kiro crew-worker-scope; exit $LASTEXITCODE",
++        "timeout_ms": 10000
++      },
+       {
+         "matcher": "execute_bash",
+         "command": "bun .kiro/tools/aidlc.ts engine adapter kiro state-transition-guard aidlc-architecture-reviewer-agent; exit $LASTEXITCODE",
+diff --git a/payload/aidlc-kiro/.kiro/agents/aidlc-design-agent.json b/payload/aidlc-kiro/.kiro/agents/aidlc-design-agent.json
+index 0065017..1e787ce 100644
+--- a/payload/aidlc-kiro/.kiro/agents/aidlc-design-agent.json
++++ b/payload/aidlc-kiro/.kiro/agents/aidlc-design-agent.json
+@@ -112,6 +112,16 @@
+   ],
+   "hooks": {
+     "preToolUse": [
++      {
++        "matcher": "fs_write",
++        "command": "bun .kiro/tools/aidlc.ts engine adapter kiro crew-worker-scope; exit $LASTEXITCODE",
++        "timeout_ms": 10000
++      },
++      {
++        "matcher": "execute_bash",
++        "command": "bun .kiro/tools/aidlc.ts engine adapter kiro crew-worker-scope; exit $LASTEXITCODE",
++        "timeout_ms": 10000
++      },
+       {
+         "matcher": "execute_bash",
+         "command": "bun .kiro/tools/aidlc.ts engine adapter kiro state-transition-guard aidlc-design-agent; exit $LASTEXITCODE",
+diff --git a/payload/aidlc-kiro/.kiro/agents/aidlc-developer-agent.json b/payload/aidlc-kiro/.kiro/agents/aidlc-developer-agent.json
+index f61c738..77b4c2a 100644
+--- a/payload/aidlc-kiro/.kiro/agents/aidlc-developer-agent.json
++++ b/payload/aidlc-kiro/.kiro/agents/aidlc-developer-agent.json
+@@ -117,6 +117,16 @@
+   ],
+   "hooks": {
+     "preToolUse": [
++      {
++        "matcher": "fs_write",
++        "command": "bun .kiro/tools/aidlc.ts engine adapter kiro crew-worker-scope; exit $LASTEXITCODE",
++        "timeout_ms": 10000
++      },
++      {
++        "matcher": "execute_bash",
++        "command": "bun .kiro/tools/aidlc.ts engine adapter kiro crew-worker-scope; exit $LASTEXITCODE",
++        "timeout_ms": 10000
++      },
+       {
+         "matcher": "execute_bash",
+         "command": "bun .kiro/tools/aidlc.ts engine adapter kiro state-transition-guard aidlc-developer-agent; exit $LASTEXITCODE",
+diff --git a/payload/aidlc-kiro/.kiro/agents/aidlc-devsecops-agent.json b/payload/aidlc-kiro/.kiro/agents/aidlc-devsecops-agent.json
+index f58d3fb..ed9aa82 100644
+--- a/payload/aidlc-kiro/.kiro/agents/aidlc-devsecops-agent.json
++++ b/payload/aidlc-kiro/.kiro/agents/aidlc-devsecops-agent.json
+@@ -112,6 +112,16 @@
+   ],
+   "hooks": {
+     "preToolUse": [
++      {
++        "matcher": "fs_write",
++        "command": "bun .kiro/tools/aidlc.ts engine adapter kiro crew-worker-scope; exit $LASTEXITCODE",
++        "timeout_ms": 10000
++      },
++      {
++        "matcher": "execute_bash",
++        "command": "bun .kiro/tools/aidlc.ts engine adapter kiro crew-worker-scope; exit $LASTEXITCODE",
++        "timeout_ms": 10000
++      },
+       {
+         "matcher": "execute_bash",
+         "command": "bun .kiro/tools/aidlc.ts engine adapter kiro state-transition-guard aidlc-devsecops-agent; exit $LASTEXITCODE",
+diff --git a/payload/aidlc-kiro/.kiro/agents/aidlc-pipeline-deploy-agent.json b/payload/aidlc-kiro/.kiro/agents/aidlc-pipeline-deploy-agent.json
+index 36b6b5c..6001c4c 100644
+--- a/payload/aidlc-kiro/.kiro/agents/aidlc-pipeline-deploy-agent.json
++++ b/payload/aidlc-kiro/.kiro/agents/aidlc-pipeline-deploy-agent.json
+@@ -112,6 +112,16 @@
+   ],
+   "hooks": {
+     "preToolUse": [
++      {
++        "matcher": "fs_write",
++        "command": "bun .kiro/tools/aidlc.ts engine adapter kiro crew-worker-scope; exit $LASTEXITCODE",
++        "timeout_ms": 10000
++      },
++      {
++        "matcher": "execute_bash",
++        "command": "bun .kiro/tools/aidlc.ts engine adapter kiro crew-worker-scope; exit $LASTEXITCODE",
++        "timeout_ms": 10000
++      },
+       {
+         "matcher": "execute_bash",
+         "command": "bun .kiro/tools/aidlc.ts engine adapter kiro state-transition-guard aidlc-pipeline-deploy-agent; exit $LASTEXITCODE",
+diff --git a/payload/aidlc-kiro/.kiro/agents/aidlc-product-agent.json b/payload/aidlc-kiro/.kiro/agents/aidlc-product-agent.json
+index a462f29..5260a70 100644
+--- a/payload/aidlc-kiro/.kiro/agents/aidlc-product-agent.json
++++ b/payload/aidlc-kiro/.kiro/agents/aidlc-product-agent.json
+@@ -112,6 +112,16 @@
+   ],
+   "hooks": {
+     "preToolUse": [
++      {
++        "matcher": "fs_write",
++        "command": "bun .kiro/tools/aidlc.ts engine adapter kiro crew-worker-scope; exit $LASTEXITCODE",
++        "timeout_ms": 10000
++      },
++      {
++        "matcher": "execute_bash",
++        "command": "bun .kiro/tools/aidlc.ts engine adapter kiro crew-worker-scope; exit $LASTEXITCODE",
++        "timeout_ms": 10000
++      },
+       {
+         "matcher": "execute_bash",
+         "command": "bun .kiro/tools/aidlc.ts engine adapter kiro state-transition-guard aidlc-product-agent; exit $LASTEXITCODE",
+diff --git a/payload/aidlc-kiro/.kiro/agents/aidlc-product-lead-agent.json b/payload/aidlc-kiro/.kiro/agents/aidlc-product-lead-agent.json
+index 7c38f81..bcc92e3 100644
+--- a/payload/aidlc-kiro/.kiro/agents/aidlc-product-lead-agent.json
++++ b/payload/aidlc-kiro/.kiro/agents/aidlc-product-lead-agent.json
+@@ -111,6 +111,16 @@
+   ],
+   "hooks": {
+     "preToolUse": [
++      {
++        "matcher": "fs_write",
++        "command": "bun .kiro/tools/aidlc.ts engine adapter kiro crew-worker-scope; exit $LASTEXITCODE",
++        "timeout_ms": 10000
++      },
++      {
++        "matcher": "execute_bash",
++        "command": "bun .kiro/tools/aidlc.ts engine adapter kiro crew-worker-scope; exit $LASTEXITCODE",
++        "timeout_ms": 10000
++      },
+       {
+         "matcher": "execute_bash",
+         "command": "bun .kiro/tools/aidlc.ts engine adapter kiro state-transition-guard aidlc-product-lead-agent; exit $LASTEXITCODE",
+diff --git a/payload/aidlc-kiro/.kiro/agents/aidlc-quality-agent.json b/payload/aidlc-kiro/.kiro/agents/aidlc-quality-agent.json
+index 73f55a2..cff1edf 100644
+--- a/payload/aidlc-kiro/.kiro/agents/aidlc-quality-agent.json
++++ b/payload/aidlc-kiro/.kiro/agents/aidlc-quality-agent.json
+@@ -112,6 +112,16 @@
+   ],
+   "hooks": {
+     "preToolUse": [
++      {
++        "matcher": "fs_write",
++        "command": "bun .kiro/tools/aidlc.ts engine adapter kiro crew-worker-scope; exit $LASTEXITCODE",
++        "timeout_ms": 10000
++      },
++      {
++        "matcher": "execute_bash",
++        "command": "bun .kiro/tools/aidlc.ts engine adapter kiro crew-worker-scope; exit $LASTEXITCODE",
++        "timeout_ms": 10000
++      },
+       {
+         "matcher": "execute_bash",
+         "command": "bun .kiro/tools/aidlc.ts engine adapter kiro state-transition-guard aidlc-quality-agent; exit $LASTEXITCODE",
 diff --git a/payload/aidlc-kiro/.kiro/agents/aidlc.json b/payload/aidlc-kiro/.kiro/agents/aidlc.json
-index 31cb48f..72ac1bc 100644
+index 31cb48f..97a0a07 100644
 --- a/payload/aidlc-kiro/.kiro/agents/aidlc.json
 +++ b/payload/aidlc-kiro/.kiro/agents/aidlc.json
 @@ -9,7 +9,8 @@
@@ -263,20 +480,10 @@ index 31cb48f..72ac1bc 100644
    ],
    "allowedTools": [
      "fs_read",
-@@ -176,6 +177,26 @@
+@@ -176,6 +177,16 @@
          "command": "bun .kiro/tools/aidlc.ts engine adapter kiro plan-approval-guard; exit $LASTEXITCODE",
          "timeout_ms": 1800000
        },
-+      {
-+        "matcher": "@kirocrew-core/spawn_run",
-+        "command": "bun .kiro/tools/aidlc.ts engine adapter kiro deliver-stage-rules; exit $LASTEXITCODE",
-+        "timeout_ms": 1800000
-+      },
-+      {
-+        "matcher": "@kirocrew-core/spawn_run",
-+        "command": "bun .kiro/tools/aidlc.ts engine adapter kiro plan-approval-guard; exit $LASTEXITCODE",
-+        "timeout_ms": 1800000
-+      },
 +      {
 +        "matcher": "@kirocrew-core/*",
 +        "command": "bun .kiro/tools/aidlc.ts engine adapter kiro crew-reviewer; exit $LASTEXITCODE",
@@ -290,7 +497,7 @@ index 31cb48f..72ac1bc 100644
        {
          "matcher": "fs_write",
          "command": "bun .kiro/tools/aidlc.ts engine adapter kiro plan-approval-guard; exit $LASTEXITCODE",
-@@ -207,6 +228,11 @@
+@@ -207,6 +218,11 @@
          "matcher": "subagent",
          "command": "bun .kiro/tools/aidlc.ts engine adapter kiro log-subagent; exit $LASTEXITCODE",
          "timeout_ms": 1800000
@@ -303,40 +510,54 @@ index 31cb48f..72ac1bc 100644
      ],
      "stop": [
 diff --git a/payload/aidlc-kiro/.kiro/aidlc-common/protocols/stage-protocol-reviewer.md b/payload/aidlc-kiro/.kiro/aidlc-common/protocols/stage-protocol-reviewer.md
-index 4649894..0940ef3 100644
+index 4649894..02d108f 100644
 --- a/payload/aidlc-kiro/.kiro/aidlc-common/protocols/stage-protocol-reviewer.md
 +++ b/payload/aidlc-kiro/.kiro/aidlc-common/protocols/stage-protocol-reviewer.md
 @@ -408,5 +408,7 @@ Use only the subsection that matches the active harness.
- 
+
  If `directive.reviewer` is present, invoke the reviewer as a sub-agent (via the `subagent` tool targeting the reviewer agent config).
- 
-+Where the managed `@kirocrew-core/spawn_run` tool is among your tools (AI-DLC Studio's Crew host), invoke the reviewer with it instead, as `spawn_run(agent=<directive.reviewer>, task=<the brief>, cwd=<the project folder>)`, with no other field, and only for an open `domain-design` stage review. The brief is the usual one, at most 5000 characters, and names the request's `reviewFile`. The call returns when the run is admitted, not when it ends. End your turn after it and record the verdict only when the run's completion has arrived; the verdict command refuses until the host has vouched for that run. Do not start a second reviewer for the same request. Every other dispatch keeps using the `subagent` tool.
+
++In the Studio dashboard, use the request's `crewDispatch` when `@kirocrew-core/spawn_run` is available. Preserve the agent, project folder, request id and review file. Append the scoped brief within 5000 characters. End the turn after admission and wait for the Crew completion before recording the verdict via the request's command. If Studio is still reconciling, wait for the attestation and retry the verdict command. Native per-review copies and parallel worktree reviews keep their own transport.
 +
  ---
- 
+
+diff --git a/payload/aidlc-kiro/.kiro/aidlc-common/protocols/stage-protocol.md b/payload/aidlc-kiro/.kiro/aidlc-common/protocols/stage-protocol.md
+index a27f086..df87cc5 100644
+--- a/payload/aidlc-kiro/.kiro/aidlc-common/protocols/stage-protocol.md
++++ b/payload/aidlc-kiro/.kiro/aidlc-common/protocols/stage-protocol.md
+@@ -846,6 +846,13 @@ Read it in the order listed.
+    when executing the stage.
+
+ ### For subagent stages:
++
++Use the managed Crew transport in the `aidlc` skill's Kiro notes on the
++Studio dashboard for ordinary workflow requests. Continue to follow this
++protocol for topology, brief contents, artifact ownership, role order and
++receipts. In the Crew brief direct the worker to the same rule and knowledge
++files because the KAS project profile omits the resource preload.
++
+ 1. Dispatch the agent named by the stage metadata; its harness agent config loads the persona automatically (reviewer checklists are baked into the reviewer agents' own bodies at build time).
+ 2. The stage's rule bundle is the rule text the engine delivered:
+    `run-stage.rules_content`, or the accumulated `load-steering` parts when
 diff --git a/payload/aidlc-kiro/.kiro/hooks/aidlc-crew-reviewer-dispatch.ts b/payload/aidlc-kiro/.kiro/hooks/aidlc-crew-reviewer-dispatch.ts
 new file mode 100644
-index 0000000..d7f16c5
+index 0000000..e206edf
 --- /dev/null
 +++ b/payload/aidlc-kiro/.kiro/hooks/aidlc-crew-reviewer-dispatch.ts
-@@ -0,0 +1,239 @@
-+// The coordinator's side of the Studio pilot's Crew reviewer, on two existing
-+// hook seams and no state of its own.
-+//   before spawn_run   the call is the one reviewer dispatch the open request
-+//                      allows; the existing dispatch row reserves the request
-+//                      under the audit lock, and the existing in-flight mark
-+//                      lets the Stop hook wait for the worker
-+//   after spawn_run    Crew's admission receipt names the run; a second
-+//                      dispatch row binds that run id to the request
-+//   before a verdict   the host's handoff for that request becomes the
-+//                      completion row the verdict reads
-+// The native `subagent` path never reaches this file. Rows are written through
-+// aidlc-log-subagent.ts, where the native dispatch and completion rows are.
-+// An uncertain dispatch or a lost handoff leaves the review open for a person.
+@@ -0,0 +1,364 @@
++import { createHash, randomBytes } from "node:crypto";
 +import { existsSync, readFileSync, realpathSync } from "node:fs";
 +import { join } from "node:path";
 +import {
 +  attemptEventDefinitelyBefore,
++  effectiveSupportAgentsForProject,
++  enterHookWorkflow,
++  findStageBySlug,
++  getField,
++  parseCheckboxes,
++  pipelineLinkEvidence,
++  readActiveDirectiveMarker,
++  readStateFile,
 +  auditBlockField,
 +  completeSubagentInflight,
 +  markSubagentInflight,
@@ -353,7 +574,7 @@ index 0000000..d7f16c5
 +import {
 +  CREW_BRIEF_MAX,
 +  CREW_REVIEWER,
-+    CREW_SPAWN_FIELDS,
++  CREW_SPAWN_FIELDS,
 +  CREW_SPAWN_TOOL,
 +  CREW_STAGE,
 +  CREW_TOOL_PREFIX,
@@ -367,6 +588,8 @@ index 0000000..d7f16c5
 +export interface CrewDispatchEvent {
 +  hook_event_name?: string;
 +  session_id?: string;
++  session_key?: string;
++  subagent_id?: string;
 +  tool_name?: string;
 +  tool_input?: Record<string, unknown>;
 +  tool_response?: unknown;
@@ -374,30 +597,108 @@ index 0000000..d7f16c5
 +
 +class Refusal extends Error {}
 +
-+interface Open {
++interface Workflow {
 +  sessionId: string;
 +  intent: string;
 +  space: string;
 +  events: AuditShardEvent[];
++}
++interface Open extends Workflow {
 +  request: OpenReviewRequest;
 +}
 +
-+// The one open domain-design review request of the calling conversation's own
-+// workflow: who may dispatch is the original participation check.
-+function openRequest(projectDir: string, rawSession: unknown): Open {
++function openWorkflow(projectDir: string, rawSession: unknown): Workflow {
 +  const sessionId = typeof rawSession === "string" ? validSessionId(rawSession) : null;
 +  if (!sessionId) throw new Refusal("the conversation has no usable session id");
 +  const selection = resolveWorkflowSelection(projectDir, { sessionId, bind: false });
 +  if (selection.intent === null || workflowParticipation(projectDir, selection) !== "participant") {
-+    throw new Refusal("this conversation has not joined the workflow the review belongs to");
++    throw new Refusal("this conversation has not joined the workflow");
 +  }
-+  const events = readAuditShardEvents(projectDir, selection.intent, selection.space);
-+  const open = openReviewRequests(events)
-+    .filter((r) => r.stage === CREW_STAGE && r.reviewer === CREW_REVIEWER && r.unit === null);
-+  if (open.length !== 1) {
-+    throw new Refusal(`exactly one open ${CREW_STAGE} review request for ${CREW_REVIEWER} is needed, found ${open.length}`);
++  return { sessionId, intent: selection.intent, space: selection.space,
++    events: readAuditShardEvents(projectDir, selection.intent, selection.space) };
++}
++
++function reviewRequests(projectDir: string, open: Workflow): OpenReviewRequest[] {
++  const state = readStateFile(projectDir, open.intent, open.space);
++  const stage = getField(state, "Current Stage")?.trim();
++  return openReviewRequests(open.events).filter(request => {
++    const single = auditBlockField(request.row.block, "Workflow");
++    return /^review:[a-f0-9]{32}$/.test(request.requestId) &&
++      findStageBySlug(request.stage)?.reviewer === request.reviewer &&
++      (single === null ? stage === request.stage ||
++        (request.stage === CREW_STAGE && getField(state, "In Progress")?.trim() === CREW_STAGE) :
++        single === `single-stage:${CREW_STAGE}` && request.stage === CREW_STAGE && request.reviewer === CREW_REVIEWER);
++  });
++}
++
++function openRequest(projectDir: string, rawSession: unknown): Open {
++  const open = openWorkflow(projectDir, rawSession);
++  const requests = reviewRequests(projectDir, open);
++  if (requests.length !== 1) throw new Refusal("exactly one open Crew review request is needed");
++  return { ...open, request: requests[0] };
++}
++
++function sha(text: string): string {
++  return createHash("sha256").update(text).digest("hex");
++}
++
++interface Work {
++  id: string;
++  agent: string;
++  stage: string;
++  unit: string;
++  hash: string;
++}
++
++function pendingWork(open: Workflow): Work[] {
++  return open.events.flatMap(row => {
++    if (row.event !== "SUBAGENT_DISPATCHED" || auditBlockField(row.block, "Dispatch") !== "crew" ||
++        auditBlockField(row.block, "Agent ID") !== null) return [];
++    const id = auditBlockField(row.block, "Request Id") ?? "";
++    const owner = auditBlockField(row.block, "Parent ACP");
++    const hash = auditBlockField(row.block, "Brief SHA256");
++    const agent = auditBlockField(row.block, "Agent Type");
++    const stage = auditBlockField(row.block, "Stage");
++    const unit = auditBlockField(row.block, "Unit") ?? "";
++    if (!/^work:[0-9a-f]{32}$/.test(id) || owner !== open.sessionId || !hash || !agent || !stage ||
++        crewCompletionRows(open.events, id).length !== 0) return [];
++    return [{ id, hash, agent, stage, unit }];
++  });
++}
++
++function boundStudioSlot(projectDir: string, open: Workflow, key: string): boolean {
++  const home = process.env.KIROCREW_HOME;
++  if (!home) return false;
++  try {
++    const scope = JSON.parse(readFileSync(join(home, "apps", "aidlc-studio", "data", "crew-reviewer",
++      sha(key) + ".json"), "utf8"));
++    return scope.parent === key && scope.parentAcp === open.sessionId && scope.intent === open.intent &&
++      scope.space === open.space && sameDir(scope.repo, projectDir) && scope.expiresAt > Date.now();
++  } catch {
++    return false;
 +  }
-+  return { sessionId, intent: selection.intent, space: selection.space, events, request: open[0] };
++}
++
++function regularWork(projectDir: string, open: Workflow, agent: string, hash: string, key: string): Work {
++  const state = readStateFile(projectDir, open.intent, open.space);
++  const marker = readActiveDirectiveMarker(projectDir, state, open.intent, open.space);
++  const slug = getField(state, "Current Stage")?.trim() ?? "";
++  const stage = findStageBySlug(slug);
++  if (!stage || !["subagent", "pipeline", "mob"].includes(stage.mode ?? "") ||
++      marker?.kind !== "run-stage" || marker.stage !== slug || marker.single ||
++      (marker.units?.length ?? 0) > 1 ||
++      (marker.owner_session !== open.sessionId &&
++        !(marker.owner_session?.startsWith("sessionless:") && boundStudioSlot(projectDir, open, key))) ||
++      !parseCheckboxes(state).some(row => row.slug === slug && ["in-progress", "revising"].includes(row.state))) {
++    throw new Refusal("the active AI-DLC step does not authorize ordinary specialist work");
++  }
++  const roles = stage.mode === "pipeline"
++    ? pipelineLinkEvidence(projectDir, stage, {}).missing
++        .filter((entry, index, entries) => entries.findIndex(item => item.repo === entry.repo) === index)
++        .map(entry => entry.link)
++    : [stage.lead_agent, ...effectiveSupportAgentsForProject(projectDir, stage)];
++  if (!roles.includes(agent)) throw new Refusal("the specialist is not owed by the active AI-DLC step");
++  return { id: `work:${randomBytes(16).toString("hex")}`, agent, stage: slug, unit: marker.unit ?? "", hash };
 +}
 +
 +function sameDir(a: unknown, b: string): boolean {
@@ -411,35 +712,47 @@ index 0000000..d7f16c5
 +// Eligibility and reservation are one step under the audit lock, before Crew is
 +// called: a parallel call, or one after a lost receipt, finds the request taken.
 +function reserve(projectDir: string, event: CrewDispatchEvent): void {
-+  const first = openRequest(projectDir, event.session_id);
++  const first = openWorkflow(projectDir, event.session_id);
 +  withAuditLock(projectDir, () => {
-+    const open = openRequest(projectDir, event.session_id);
++    const open = openWorkflow(projectDir, event.session_id);
 +    const input = event.tool_input ?? {};
-+    // KAS appends its partial-input validation metadata to rawInput. It is
-+    // outside the spawn arguments and has no bearing on the review checks.
++    // KAS appends validation metadata to rawInput. It grants no authority.
 +    const meta = input._meta;
 +    const kasMeta = typeof meta === "object" && meta !== null && !Array.isArray(meta) &&
 +      Object.keys(meta).length === 3 && "_isValid" in meta && meta._isValid === true &&
 +      "_activePath" in meta && Array.isArray(meta._activePath) &&
 +      "_completedPaths" in meta && Array.isArray(meta._completedPaths) && meta._completedPaths.every(Array.isArray);
-+    const stray = Object.keys(input).filter((key) => !CREW_SPAWN_FIELDS.has(key) && !(key === "_meta" && kasMeta));
-+    if (stray.length > 0) throw new Refusal(`a reviewer dispatch takes only ${[...CREW_SPAWN_FIELDS].join(", ")}; not ${stray.join(", ")}`);
-+    if (input.agent !== open.request.reviewer) throw new Refusal(`only ${open.request.reviewer} may be dispatched for this request`);
-+    const task = input.task;
++    const stray = Object.keys(input).filter(key => !CREW_SPAWN_FIELDS.has(key) && !(key === "_meta" && kasMeta));
++    if (stray.length) throw new Refusal(`Crew dispatch accepts no ${stray.join(", ")}`);
++    const { task, agent } = input;
 +    if (typeof task !== "string" || task.length === 0 || task.length > CREW_BRIEF_MAX) {
 +      throw new Refusal(`the brief must be 1-${CREW_BRIEF_MAX} characters`);
 +    }
-+    if (!task.includes(open.request.reviewFile)) throw new Refusal("the brief must name the request's review file");
 +    if (!sameDir(input.cwd, projectDir)) throw new Refusal("cwd must be this project's folder");
-+    // Any reviewer row since the request (native or Crew) means it has its worker.
-+    const taken = open.events.some((row) =>
-+      (row.event === "SUBAGENT_DISPATCHED" || row.event === "SUBAGENT_COMPLETED") &&
-+      auditBlockField(row.block, "Agent Type") === CREW_REVIEWER &&
-+      !attemptEventDefinitelyBefore(row, open.request.row));
-+    if (taken) throw new Refusal("this review request already has its worker");
-+    recordCrewDispatch(projectDir, open.intent, open.space, {
-+      reviewer: CREW_REVIEWER, requestId: open.request.requestId,
-+    });
++    if (pendingWork(open).length) throw new Refusal("wait for the pending Crew specialist");
++    const requests = reviewRequests(projectDir, open);
++    if (requests.length) {
++      const [request] = requests;
++      if (requests.length !== 1 || agent !== request.reviewer || !task.includes(request.reviewFile)) {
++        throw new Refusal("only the open request's reviewer and review file may be dispatched");
++      }
++      const taken = open.events.some(row =>
++        (row.event === "SUBAGENT_DISPATCHED" || row.event === "SUBAGENT_COMPLETED") &&
++        auditBlockField(row.block, "Agent Type") === request.reviewer &&
++        !attemptEventDefinitelyBefore(row, request.row));
++      if (taken) throw new Refusal("this review request already has its worker");
++      recordCrewDispatch(projectDir, open.intent, open.space, { reviewer: request.reviewer, requestId: request.requestId });
++    } else {
++      if (!event.session_key?.startsWith("dashboard:") || event.subagent_id || typeof agent !== "string") {
++        throw new Refusal("only the Studio conductor may dispatch regular specialists");
++      }
++      const work = regularWork(projectDir, open, agent, sha(task), event.session_key);
++      recordCrewDispatch(projectDir, open.intent, open.space, {
++        reviewer: work.agent, requestId: work.id,
++        scope: { Stage: work.stage, ...(work.unit ? { Unit: work.unit } : {}),
++          "Parent ACP": open.sessionId, "Brief SHA256": work.hash },
++      });
++    }
 +  }, first.intent, first.space);
 +  markSubagentInflight(projectDir, first.sessionId);
 +}
@@ -448,16 +761,21 @@ index 0000000..d7f16c5
 +// stays reserved with no run bound, so no completion can be adopted for it.
 +function admit(projectDir: string, event: CrewDispatchEvent): void {
 +  const response = event.tool_response;
-+  const runId = parseCrewReceipt(
-+    typeof response === "string" ? response : (response as { output?: unknown } | null)?.output, CREW_REVIEWER);
-+  if (runId === null) return;
-+  const first = openRequest(projectDir, event.session_id);
++  const output = typeof response === "string" ? response : (response as { output?: unknown } | null)?.output;
++  const first = openWorkflow(projectDir, event.session_id);
 +  withAuditLock(projectDir, () => {
-+    const open = openRequest(projectDir, event.session_id);
-+    const reserved = crewDispatchRows(open.events, open.request.requestId);
-+    if (open.request.requestId !== first.request.requestId || reserved.length !== 1 ||
-+        auditBlockField(reserved[0].block, "Agent ID") !== null) return;
-+    recordCrewDispatch(projectDir, open.intent, open.space, { reviewer: CREW_REVIEWER, requestId: open.request.requestId, runId });
++    const open = openWorkflow(projectDir, event.session_id);
++    const work = pendingWork(open)[0];
++    const review = work ? null : reviewRequests(projectDir, open)[0];
++    const requestId = work?.id ?? review?.requestId;
++    const reviewer = work?.agent ?? review?.reviewer;
++    if (!reviewer || !requestId) return;
++    if (work && (typeof event.tool_input?.task !== "string" || sha(event.tool_input.task) !== work.hash)) return;
++    const runId = parseCrewReceipt(output, reviewer);
++    if (runId === null) return;
++    const reserved = crewDispatchRows(open.events, requestId);
++    if (reserved.length !== 1 || auditBlockField(reserved[0].block, "Agent ID") !== null) return;
++    recordCrewDispatch(projectDir, open.intent, open.space, { reviewer, requestId, runId });
 +  }, first.intent, first.space);
 +}
 +
@@ -467,10 +785,9 @@ index 0000000..d7f16c5
 + * and any call this cannot place, is left to the native path unchanged.
 + */
 +export function crewHoldsReviewerRequest(projectDir: string, rawSession: unknown, agents: string[]): string | null {
-+  if (!agents.includes(CREW_REVIEWER)) return null;
 +  try {
 +    const open = openRequest(projectDir, rawSession);
-+    return crewDispatchRows(open.events, open.request.requestId).length === 0 ? null
++    return !agents.includes(open.request.reviewer) || crewDispatchRows(open.events, open.request.requestId).length === 0 ? null
 +      : "this review request is already held by a Crew run; wait for its completion instead of starting the reviewer again";
 +  } catch {
 +    return null;
@@ -479,10 +796,11 @@ index 0000000..d7f16c5
 +
 +// The handoff Studio wrote once, in the directory the Crew sandbox seals
 +// against agents, after it read the host's own completion row for this request.
-+function handoff(open: Open, projectDir: string, bound: string): { runId: string; digest: string } | null {
++function handoff(open: Workflow, projectDir: string, bound: string,
++  requestId: string, reviewer: string, reviewFile: string | null, hash?: string, parent?: string): { runId: string; digest: string } | null {
 +  const home = process.env.KIROCREW_HOME;
 +  if (!home) return null;
-+  const path = join(home, "apps", "aidlc-studio", "data", "crew-reviewer", `${open.request.requestId.slice(7)}.done.json`);
++  const path = join(home, "apps", "aidlc-studio", "data", "crew-reviewer", `${requestId.split(":")[1]}.done.json`);
 +  if (!existsSync(path)) return null;
 +  let done: Record<string, unknown>;
 +  try {
@@ -491,15 +809,17 @@ index 0000000..d7f16c5
 +    return null;
 +  }
 +  const ok = done.parentAcp === open.sessionId && sameDir(done.repo, projectDir) && done.intent === open.intent &&
-+    done.space === open.space && done.requestId === open.request.requestId &&
-+    done.reviewFile === open.request.reviewFile && done.reviewer === open.request.reviewer &&
-+    done.runId === bound && /^(?:[0-9a-f]{64}|absent)$/.test(String(done.digest));
++    done.space === open.space && done.requestId === requestId &&
++    done.reviewFile === reviewFile && done.reviewer === reviewer && done.runId === bound &&
++    (parent === undefined || done.parent === parent) &&
++    (reviewFile === null ? done.briefSha256 === hash : /^(?:[0-9a-f]{64}|absent)$/.test(String(done.digest)));
 +  if (!ok) return null;
 +  // The run itself is Crew's own record: who it was, for whom, and on what.
 +  try {
 +    const run = JSON.parse(readFileSync(join(home, "subagents", String(done.runId), "state.json"), "utf-8"));
-+    if (run.id !== done.runId || run.agent !== open.request.reviewer || run.parent_session !== done.parent ||
-+        !sameDir(run.cwd, projectDir) || !String(run.task).includes(open.request.reviewFile)) return null;
++    if (run.id !== done.runId || run.agent !== reviewer || run.parent_session !== done.parent ||
++        !sameDir(run.cwd, projectDir) || typeof run.task !== "string" ||
++        (reviewFile === null ? sha(run.task) !== hash : !run.task.includes(reviewFile))) return null;
 +  } catch {
 +    return null;
 +  }
@@ -512,19 +832,45 @@ index 0000000..d7f16c5
 +  const first = openRequest(projectDir, event.session_id);
 +  const bound = crewBoundRun(first.events, first.request.requestId);
 +  if (bound === null) return;
-+  const done = handoff(first, projectDir, bound);
++  const done = handoff(first, projectDir, bound, first.request.requestId, first.request.reviewer, first.request.reviewFile);
 +  if (done === null) return;
 +  const written = withAuditLock(projectDir, () => {
 +    const open = openRequest(projectDir, event.session_id);
 +    if (open.request.requestId !== first.request.requestId ||
 +        crewCompletionRows(open.events, open.request.requestId).length > 0) return false;
 +    recordCrewCompletion(projectDir, open.intent, open.space, {
-+      reviewer: CREW_REVIEWER, requestId: open.request.requestId, runId: done.runId,
++      reviewer: open.request.reviewer, requestId: open.request.requestId, runId: done.runId,
 +      reviewFile: open.request.reviewFile, digest: done.digest,
 +    });
 +    return true;
 +  }, first.intent, first.space);
 +  if (written) completeSubagentInflight(projectDir, first.sessionId);
++}
++
++// Keep the native pipeline and lifecycle commands. The host must attest
++// the outstanding run before those commands can record progress.
++function reconcileWork(projectDir: string, event: CrewDispatchEvent): void {
++  if (!event.session_key?.startsWith("dashboard:")) return;
++  const open = openWorkflow(projectDir, event.session_id);
++  const [work] = pendingWork(open);
++  if (!work) return;
++  const run = crewBoundRun(open.events, work.id);
++  const done = run ? handoff(open, projectDir, run, work.id, work.agent, null, work.hash, event.session_key) : null;
++  if (!done) {
++    const command = String(event.tool_input?.command ?? "");
++    if (/\b(?:orchestrate|aidlc-orchestrate\.ts|log|aidlc-log\.ts)\b/.test(command)) {
++      throw new Refusal("wait for Studio to verify the Crew specialist completion before advancing");
++    }
++    return;
++  }
++  withAuditLock(projectDir, () => {
++    const current = openWorkflow(projectDir, event.session_id);
++    if (!pendingWork(current).some(row => row.id === work.id)) return;
++    recordCrewCompletion(projectDir, current.intent, current.space, {
++      reviewer: work.agent, requestId: work.id, runId: done.runId,
++    });
++  }, open.intent, open.space);
++  completeSubagentInflight(projectDir, open.sessionId);
 +}
 +
 +/**
@@ -542,14 +888,16 @@ index 0000000..d7f16c5
 +    return 2;
 +  }
 +  if (!spawn && !(shell && !post)) return 0;
++  const workflow = enterHookWorkflow(projectDir, event.session_id);
 +  try {
++    if (!post) reconcileWork(projectDir, event);
 +    if (spawn && post) admit(projectDir, event);
 +    else if (spawn) reserve(projectDir, event);
 +    else adopt(projectDir, event);
 +    return 0;
 +  } catch (error) {
 +    const message = error instanceof Error ? error.message : "crew reviewer hook failed";
-+    if (spawn && !post) {
++    if (!post && (spawn || error instanceof Refusal && message.startsWith("wait for Studio"))) {
 +      process.stderr.write(`AI-DLC Crew reviewer: ${message}\n`);
 +      return 2;
 +    }
@@ -557,20 +905,23 @@ index 0000000..d7f16c5
 +      recordHookDrop(projectDir, "crew-reviewer", message);
 +    } catch { /* evidence only */ }
 +    return 0;
++  } finally {
++    workflow.restore();
 +  }
 +}
 diff --git a/payload/aidlc-kiro/.kiro/hooks/aidlc-crew-reviewer-scope.ts b/payload/aidlc-kiro/.kiro/hooks/aidlc-crew-reviewer-scope.ts
 new file mode 100644
-index 0000000..4b0d7da
+index 0000000..b7715a9
 --- /dev/null
 +++ b/payload/aidlc-kiro/.kiro/hooks/aidlc-crew-reviewer-scope.ts
-@@ -0,0 +1,115 @@
+@@ -0,0 +1,154 @@
 +// The Studio pilot's blocking Crew PreToolUse hook. The saved hook matcher
 +// supplies the operation, since the stored hook's tool_name is a display title.
 +import { createHash } from "node:crypto";
 +import { existsSync, lstatSync, readFileSync } from "node:fs";
 +import { isAbsolute, join, relative, resolve } from "node:path";
 +import {
++  auditBlockField,
 +  enterHookWorkflow,
 +  isTrustedBindingSource,
 +  noteHelperSession,
@@ -580,6 +931,8 @@ index 0000000..4b0d7da
 +  recordFileTargetOrThrow,
 +  resolveWorkflowSelection,
 +  validSessionId,
++  readStateFile,
++  getField,
 +} from "../tools/aidlc-lib.ts";
 +
 +const REVIEWER = "aidlc-architecture-reviewer-agent";
@@ -599,14 +952,16 @@ index 0000000..4b0d7da
 +  repo: string;
 +  space: string;
 +  intent: string;
-+  requestId: string;
-+  reviewFile: string;
++  requestId?: string;
++  reviewFile?: string;
++  reviewer?: string;
 +  expiresAt: number;
 +}
 +
 +// No request or path from the model is used to select the authority.
 +export function crewReviewerGuard(event: CrewReviewerEvent, operation: string, project?: string): number {
-+  if (event.agent_role !== REVIEWER || !event.subagent_id) return 0;
++  if (!event.subagent_id || !event.parent_session_key?.startsWith("dashboard:")) return 0;
++  if (!event.agent_role?.startsWith("aidlc-")) return 0;
 +  try {
 +    const home = process.env.KIROCREW_HOME;
 +    const runId = event.subagent_id;
@@ -616,7 +971,7 @@ index 0000000..4b0d7da
 +    }
 +    const run = JSON.parse(readFileSync(join(home, "subagents", runId, "state.json"), "utf8"));
 +    const child = validSessionId(run.session_id);
-+    if (run.id !== runId || run.parent_session !== parent || run.agent !== REVIEWER || run.provider !== "kas" ||
++    if (run.id !== runId || run.parent_session !== parent || run.agent !== event.agent_role || run.provider !== "kas" ||
 +        !child || (project !== undefined && (event.session_id !== child || project !== run.cwd))) {
 +      throw new Error("Crew reviewer does not match the run record");
 +    }
@@ -634,11 +989,23 @@ index 0000000..4b0d7da
 +        parentSelection.space !== scope.space || !isTrustedBindingSource(parentSelection.binding?.source)) {
 +      throw new Error("Studio and AI-DLC disagree on the reviewer intent");
 +    }
-+    const requests = openReviewRequests(readAuditShardEvents(scope.repo, scope.intent, scope.space))
-+      .filter(r => r.stage === "domain-design" && r.reviewer === REVIEWER && r.unit === null);
-+    if (requests.length !== 1 || requests[0].requestId !== scope.requestId ||
-+        requests[0].reviewFile !== scope.reviewFile) {
-+      throw new Error("Crew reviewer request changed or is no longer open");
++    const rows = readAuditShardEvents(scope.repo, scope.intent, scope.space);
++    const currentStage = getField(readStateFile(scope.repo, scope.intent, scope.space), "Current Stage")?.trim();
++    const review = scope.requestId && (scope.reviewer ?? REVIEWER) === run.agent;
++    if (review) {
++      const requests = openReviewRequests(rows).filter(r => r.requestId === scope.requestId && r.reviewer === run.agent);
++      if (requests.length !== 1 || requests[0].reviewFile !== scope.reviewFile) {
++        throw new Error("Crew reviewer request changed or is no longer open");
++      }
++    } else {
++      const hash = createHash("sha256").update(run.task).digest("hex");
++      const reserved = rows.some(row => row.event === "SUBAGENT_DISPATCHED" &&
++        auditBlockField(row.block, "Dispatch") === "crew" &&
++        auditBlockField(row.block, "Parent ACP") === scope.parentAcp &&
++        auditBlockField(row.block, "Stage") === currentStage &&
++        auditBlockField(row.block, "Agent Type") === run.agent &&
++        auditBlockField(row.block, "Brief SHA256") === hash);
++      if (!reserved) throw new Error("Crew specialist has no matching active workflow reservation");
 +    }
 +    noteHelperSession(scope.repo, scope.parentAcp, child);
 +    const workflow = enterHookWorkflow(scope.repo, child);
@@ -651,11 +1018,33 @@ index 0000000..4b0d7da
 +      workflow.restore();
 +    }
 +    if (operation === "read") return 0;
++    if (!review) {
++      if (operation === "shell") return 0;
++      const path = event.tool_input?.path;
++      if (operation !== "write" || typeof path !== "string" || path.split(/[\\/]/).includes("..")) {
++        throw new Error("Crew specialist requires a project file target");
++      }
++      const target = relative(scope.repo, resolve(scope.repo, path));
++      if (!target || target.startsWith("..") || isAbsolute(target) || target.split("/").some(part => part.startsWith("."))) {
++        throw new Error("Crew specialists may write regular project paths only");
++      }
++      const record = recordDir(scope.repo, scope.intent, scope.space);
++      const space = `aidlc/spaces/${scope.space}/`;
++      const inRecord = record && target.startsWith(relative(scope.repo, record) + "/");
++      const codekb = currentStage === "reverse-engineering" && target.startsWith(space + "codekb/");
++      const source = currentStage === "code-generation" && !target.startsWith("aidlc/");
++      if ((!inRecord && !codekb && !source) || target.endsWith("/aidlc-state.md") || target.includes("/audit/")) {
++        throw new Error("this write is outside the specialist's stage output");
++      }
++      const file = recordFileTargetOrThrow(scope.repo, target);
++      if (existsSync(file) && lstatSync(file).nlink !== 1) throw new Error("linked output is not allowed");
++      return 0;
++    }
 +    if (operation !== "write") throw new Error("Only file reads and the review output are allowed");
 +
 +    const record = recordDir(scope.repo, scope.intent, scope.space);
 +    if (!record) throw new Error("Review record is unavailable");
-+    const expected = recordFileTargetOrThrow(scope.repo, join(relative(scope.repo, record), scope.reviewFile));
++    const expected = recordFileTargetOrThrow(scope.repo, join(relative(scope.repo, record), scope.reviewFile!));
 +    const input = event.tool_input ?? {};
 +    const { path } = input;
 +    const file = existsSync(expected) ? lstatSync(expected) : null;
@@ -694,23 +1083,24 @@ index b6e6c02..400a955 100644
      const toolName = parsed.tool_name ?? "";
      if (!DISPATCH_TOOLS.has(toolName.toLowerCase())) return;
 diff --git a/payload/aidlc-kiro/.kiro/hooks/aidlc-kiro-adapter.ts b/payload/aidlc-kiro/.kiro/hooks/aidlc-kiro-adapter.ts
-index 6a8c26b..33c5873 100644
+index 6a8c26b..5d001d2 100644
 --- a/payload/aidlc-kiro/.kiro/hooks/aidlc-kiro-adapter.ts
 +++ b/payload/aidlc-kiro/.kiro/hooks/aidlc-kiro-adapter.ts
-@@ -74,6 +74,9 @@ import { terminalDispatcherArgv } from "../tools/aidlc.ts";
+@@ -74,6 +74,10 @@ import { terminalDispatcherArgv } from "../tools/aidlc.ts";
  import { SAY_ONCE_BEFORE_THEY_REPLY } from "../tools/aidlc-directive.ts";
  import { ACTIVE_MEMORY_DIR, refreshActiveMemory } from "../tools/aidlc-includes.ts";
  import { aidlcInvocation } from "../tools/aidlc-runtime-paths.ts";
 +import { crewReviewerGuard, type CrewReviewerEvent } from "./aidlc-crew-reviewer-scope.ts";
 +import { crewHoldsReviewerRequest, crewReviewerHook } from "./aidlc-crew-reviewer-dispatch.ts";
++import { crewBriefDigest, workerBrief } from "../tools/aidlc-testing-posture.ts";
 +import { CREW_SPAWN_TOOL } from "../tools/aidlc-crew-review.ts";
- 
+
  const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
  // The agent-v1 hook's default max_output_size is 10 KiB, independently of
-@@ -83,8 +86,10 @@ const PROMPT_HOOK_MAX_BYTES = 10 * 1024;
+@@ -83,8 +87,10 @@ const PROMPT_HOOK_MAX_BYTES = 10 * 1024;
  // or a `.kiro/tools/aidlc*.ts` file.
  const AIDLC_COMMAND = /(?:^|[\s"'`;&|(])(?:aidlc|[^\s"'`;&|()]*[\\/]tools[\\/]aidlc[\w.-]*\.ts)(?=$|[\s"'`;&|)])/;
- 
+
 -interface KiroHookInput {
 +interface KiroHookInput extends CrewReviewerEvent {
    hook_event_name?: string;
@@ -719,10 +1109,10 @@ index 6a8c26b..33c5873 100644
    cwd?: string;
    session_id?: string;
    tool_name?: string;
-@@ -177,6 +182,19 @@ function kiroDispatch(input: KiroHookInput): KiroDispatch | null {
+@@ -177,6 +183,19 @@ function kiroDispatch(input: KiroHookInput): KiroDispatch | null {
      }
    }
- 
+
 +  // Crew's managed spawn_run: the same agent and brief, read from the call's
 +  // trusted tool identity. One agent, one task: a batch form names no agent here.
 +  if (tool === CREW_SPAWN_TOOL) {
@@ -739,22 +1129,23 @@ index 6a8c26b..33c5873 100644
    const named = /^subagent_(.+)$/.exec(tool);
    if (tool !== "subagent" && tool !== "invoke_sub_agent" && named === null) return null;
    const namedAgent = named?.[1]?.trim() ?? "";
-@@ -310,6 +328,14 @@ const projectDirRaw =
+@@ -310,6 +329,15 @@ const projectDirRaw =
  const projectDir = isAbsolute(projectDirRaw)
    ? projectDirRaw
    : resolve(process.cwd(), projectDirRaw);
-+if (target === "reviewer-scope" && kiro.subagent_id) {
++if ((target === "crew-worker-scope" || target === "reviewer-scope") && kiro.subagent_id) {
 +  const operation = canonicalTool(kiro.tool_name ?? "", kiro.tool_input);
 +  const verdict = crewReviewerGuard(
-+    kiro, operation === "Read" ? "read" : operation === "Write" || operation === "Edit" ? "write" : "",
++    kiro, operation === "Read" ? "read" : operation === "Write" || operation === "Edit" ? "write" : operation === "Bash" ? "shell" : "",
 +    projectDir,
 +  );
 +  if (verdict !== 0) return verdict;
 +}
++if (target === "crew-worker-scope") return 0;
  // Kiro names the chat in the hook's environment (KIRO_SESSION_ID) and the
  // payload names the session the event belongs to. A delegation (subagent) has
  // a session of its own, so when the two differ the pair is the fact the engine
-@@ -664,20 +690,23 @@ if (target === "verb-intercept") {
+@@ -664,20 +692,23 @@ if (target === "verb-intercept") {
      // typed switch (`/aidlc --guard-policy off`) is read as typed. Its lines
      // (what the switch did) lead whatever this seam writes: plain stdout is
      // Kiro's only context channel here.
@@ -788,15 +1179,44 @@ index 6a8c26b..33c5873 100644
        // This seam runs a command the person typed and hands its output over below.
        relays_terminal_output: true,
      });
-@@ -1183,6 +1212,15 @@ if (target === "review-freeze") {
+@@ -1183,6 +1214,44 @@ if (target === "review-freeze") {
    return 0;
  }
- 
+
 +// --- crew-reviewer: the Studio pilot's Crew reviewer dispatch (preToolUse) ---
 +//
 +// Registered on the managed `@kirocrew-core/spawn_run` call and on the
 +// conductor's shell calls. See aidlc-crew-reviewer-dispatch.ts.
 +if (target === "crew-reviewer") {
++  if (kiro.tool_name === CREW_SPAWN_TOOL && /^pre/i.test(kiro.hook_event_name ?? "")) {
++    // Crew runs every matching spec hook, even after an earlier refusal. Run
++    // these checks before reserving so declined calls leave no reservation.
++    const delivery = await run("deliver-stage-rules", input);
++    if (delivery !== 0) return delivery;
++    let approvalInput = input;
++    const brief = String(kiro.tool_input?.task ?? "");
++    const ref = /^AIDLC-CREW-BRIEF: ([0-9a-f]{64})$/m.exec(brief);
++    if (ref && kiro.tool_input?.agent === "aidlc-developer-agent") {
++      const workflow = enterHookWorkflow(projectDir, kiro.session_id);
++      try {
++        const first = brief.split("\n", 1)[0];
++        const unit = /^AIDLC-UNIT: (.+)$/.exec(first)?.[1];
++        if (!unit && first !== "AIDLC-STAGE: code-generation") throw new Error("Missing brief target");
++        const approved = workerBrief(projectDir, { unit: unit ?? null }).brief;
++        if (crewBriefDigest(approved) !== ref[1]) throw new Error("The approved Crew brief changed");
++        // Evaluate the same native fence against the full approved text. Crew
++        // still receives the small reference, including its original target.
++        approvalInput = JSON.stringify({ ...kiro, tool_input: { ...kiro.tool_input, task: approved } });
++      } catch (error) {
++        process.stderr.write(`AI-DLC Crew: ${String(error)}\n`);
++        return 2;
++      } finally {
++        workflow.restore();
++      }
++    }
++    const approval = await run("plan-approval-guard", approvalInput);
++    if (approval !== 0) return approval;
++  }
 +  const code = crewReviewerHook(kiro, projectDir, canonicalTool(kiro.tool_name ?? "", kiro.tool_input) === "Bash");
 +  return code;
 +}
@@ -804,7 +1224,7 @@ index 6a8c26b..33c5873 100644
  // --- deliver-stage-rules: exact conductor-to-worker steering ---------------------
  //
  // Kiro exposes subagent arguments to preToolUse hooks but does not support
-@@ -1198,6 +1236,14 @@ if (target === "review-freeze") {
+@@ -1198,6 +1267,14 @@ if (target === "review-freeze") {
  if (target === "deliver-stage-rules") {
    const dispatch = kiroDispatch(kiro);
    if (dispatch === null) return 0;
@@ -819,7 +1239,7 @@ index 6a8c26b..33c5873 100644
    // The shared hook's self-gate, first: a conversation that has not joined the
    // selected workflow gets none of its rules, so its preload is not held either.
    const dispatchWorkflow = enterHookWorkflow(projectDir, kiro.session_id);
-@@ -1238,6 +1284,8 @@ if (target === "deliver-stage-rules") {
+@@ -1238,6 +1315,8 @@ if (target === "deliver-stage-rules") {
      env: {
        ...projectEnv,
        AIDLC_DISPATCH_RULES_PRELOAD_FALLBACK: "1",
@@ -828,16 +1248,16 @@ index 6a8c26b..33c5873 100644
      },
    });
    if (r.exitCode === 2) {
-@@ -1374,6 +1422,8 @@ function buildForward(): Forward {
+@@ -1374,6 +1453,8 @@ function buildForward(): Forward {
      }
- 
+
      case "log-subagent": {
 +      // Crew's spawn_run returns at admission, not at the worker's end.
 +      if (kiro.tool_name === CREW_SPAWN_TOOL) return null;
        const dispatch = kiroDispatch(kiro);
        if (dispatch === null) return null;
        const roles = [...new Set(dispatch.agents)].join(",");
-@@ -1468,6 +1518,9 @@ function runCore(hookFile: string, input: Record<string, unknown>): { stdout: st
+@@ -1468,6 +1549,9 @@ function runCore(hookFile: string, input: Record<string, unknown>): { stdout: st
  // sentences make a steer the host's turn. What the core hook prints stays
  // here: Kiro reads this hook's stdout.
  function recordMessagesTypedWhileWorking(command: string): void {
@@ -848,7 +1268,7 @@ index 6a8c26b..33c5873 100644
    if (!session || !AIDLC_COMMAND.test(command)) return;
    try {
 diff --git a/payload/aidlc-kiro/.kiro/hooks/aidlc-log-subagent.ts b/payload/aidlc-kiro/.kiro/hooks/aidlc-log-subagent.ts
-index c468efb..67adc80 100644
+index c468efb..c181245 100644
 --- a/payload/aidlc-kiro/.kiro/hooks/aidlc-log-subagent.ts
 +++ b/payload/aidlc-kiro/.kiro/hooks/aidlc-log-subagent.ts
 @@ -8,8 +8,10 @@
@@ -863,10 +1283,10 @@ index c468efb..67adc80 100644
    workflowParticipation,
    type ClaudeCodeHookInput,
    completeSubagentInflight,
-@@ -89,6 +91,67 @@ export function recordSubagentDispatch(projectDir: string, rawSessionId: unknown
+@@ -89,6 +91,70 @@ export function recordSubagentDispatch(projectDir: string, rawSessionId: unknown
    }
  }
- 
+
 +function appendHeld(
 +  event: string,
 +  fields: Record<string, string>,
@@ -892,13 +1312,14 @@ index c468efb..67adc80 100644
 +  projectDir: string,
 +  intent: string,
 +  space: string,
-+  dispatch: { reviewer: string; requestId: string; runId?: string },
++  dispatch: { reviewer: string; requestId: string; runId?: string; scope?: Record<string, string> },
 +): void {
 +  appendHeld("SUBAGENT_DISPATCHED", {
 +    "Agent Type": dispatch.reviewer,
 +    ...(dispatch.runId ? { "Agent ID": dispatch.runId } : {}),
 +    "Request Id": dispatch.requestId,
 +    Dispatch: CREW_DISPATCH,
++    ...dispatch.scope,
 +  }, projectDir, intent, space);
 +}
 +
@@ -914,7 +1335,7 @@ index c468efb..67adc80 100644
 +  projectDir: string,
 +  intent: string,
 +  space: string,
-+  completion: { reviewer: string; requestId: string; runId: string; reviewFile: string; digest: string },
++  completion: { reviewer: string; requestId: string; runId: string; reviewFile?: string; digest?: string },
 +): void {
 +  appendHeld("SUBAGENT_COMPLETED", {
 +    "Agent Type": completion.reviewer,
@@ -922,27 +1343,32 @@ index c468efb..67adc80 100644
 +    "Request Id": completion.requestId,
 +    Dispatch: CREW_DISPATCH,
 +    Outcome: "ok",
-+    [REVIEW_FILE_DIGEST_FIELD]: renderReviewFileDigests([
-+      { reviewFile: completion.reviewFile, digest: completion.digest },
-+    ]),
++    ...(completion.reviewFile && completion.digest ? {
++      [REVIEW_FILE_DIGEST_FIELD]: renderReviewFileDigests([
++        { reviewFile: completion.reviewFile, digest: completion.digest },
++      ]),
++    } : {}),
 +  }, projectDir, intent, space);
 +}
 +
  export async function run(input: string): Promise<number> {
    const projectDir = resolveProjectDirFromHook(import.meta.url);
- 
+
 diff --git a/payload/aidlc-kiro/.kiro/skills/aidlc/SKILL.md b/payload/aidlc-kiro/.kiro/skills/aidlc/SKILL.md
-index 3e73d2f..77fb50c 100644
+index 3e73d2f..3e612a0 100644
 --- a/payload/aidlc-kiro/.kiro/skills/aidlc/SKILL.md
 +++ b/payload/aidlc-kiro/.kiro/skills/aidlc/SKILL.md
-@@ -135,6 +135,7 @@ For directives not already handled by Construction routing, `run-stage` folds th
+@@ -135,7 +135,9 @@ For directives not already handled by Construction routing, `run-stage` folds th
  ### Harness notes (Kiro)
- 
+
  - **State sync is conductor-owned here.** After each reported lifecycle outcome the orchestration engine dispatches the state bookkeeping. Use Kiro's exact task-list shape for visibility and the stage-start status hook: `{command:"create", task_list_description:"...", tasks:[{task_description:"..."}]}`; set the task description to `Running [Stage] [slug]`. State lifecycle transitions still ride on `aidlc-orchestrate.ts report`, never on a direct state-tool call.
-+- **Crew `spawn_run` (AI-DLC Studio).** When the managed `@kirocrew-core/spawn_run` tool is among your tools, a stage review's reviewer is dispatched with it, as `stage-protocol-reviewer.md` says (Harness reviewer bindings, Kiro CLI). Nothing else uses it yet.
- - **Subagent dispatch uses Kiro's native crew schema.** Every `subagent` call has the shape `{mode:"blocking", task:"...", stages:[{name:"...", role:"aidlc-...", prompt_template:"..."}]}`. A single agent is a one-element `stages` array; parallel agents are independent stage entries; a pipeline link adds `depends_on:["prior-stage-name"]`. Never call `subagent` with a bare agent/task pair or omit `stages`.
+-- **Subagent dispatch uses Kiro's native crew schema.** Every `subagent` call has the shape `{mode:"blocking", task:"...", stages:[{name:"...", role:"aidlc-...", prompt_template:"..."}]}`. A single agent is a one-element `stages` array; parallel agents are independent stage entries; a pipeline link adds `depends_on:["prior-stage-name"]`. Never call `subagent` with a bare agent/task pair or omit `stages`.
++- **Crew `spawn_run` (Studio dashboard).** For normal workflow delegations, call `@kirocrew-core/spawn_run` with the directive's selected `agent`, the registered project as `cwd` and the scoped `task` of at most 5000 characters. Dispatch each pipeline link, lead, collaborator and reviewer the existing protocol calls for. Keep inline work in the conductor. Wave, swarm, scope composition and standalone Kiro keep their existing transport. End the turn after admission and wait for Crew's result. Check the returned artifacts and use the stage's normal receipt commands. If Studio is verifying the result, wait and retry only the refused receipt command. An unsuccessful, missing or mismatched completion cannot advance the workflow.
++- **Crew worker rules.** The Crew KAS project profile omits `resources`. In each managed brief include the active space's memory directory and the stage definition path, and instruct the worker to read the complete applicable memory and persona knowledge files listed by its profile. Include the ceremony, protocol modules and diary discipline verbatim. Give artifact paths and scoped instructions. If the approved Code Generation brief and required context exceed 5000 characters, run the same `brief` command with `--crew-ref` and use its output verbatim at the start of the Crew task. The worker runs its printed `brief --crew-verify` command to read the fingerprinted plan and instructions. Send replies to human gates only from the waiting dashboard conversation.
++- **Native Kiro subagent dispatch.** Every `subagent` call has the shape `{mode:"blocking", task:"...", stages:[{name:"...", role:"aidlc-...", prompt_template:"..."}]}`. A single agent is a one-element `stages` array; parallel agents are independent stage entries; a pipeline link adds `depends_on:["prior-stage-name"]`. Never call `subagent` with a bare agent/task pair or omit `stages`.
  - **Stage visibility**: there is no statusline. Surface position with the Part 4 progress line after every gate, and `/aidlc --status` on demand.
  - **Headless caveat**: under `kiro-cli chat --v2 --no-interactive` (on Kiro CLI older than 2.21.4, the spelling the Kiro CLI guide gives) the stop-hook enforcement backstop does not fire; the loop above is the only forwarding discipline. Never end a turn mid-workflow without either a gate question or a completed `report`.
+
 diff --git a/payload/aidlc-kiro/.kiro/tools/aidlc-crew-review.ts b/payload/aidlc-kiro/.kiro/tools/aidlc-crew-review.ts
 new file mode 100644
 index 0000000..10bd7ed
@@ -1045,14 +1471,14 @@ index 0000000..10bd7ed
 +  return { crew: true, problem: null, runId, completion };
 +}
 diff --git a/payload/aidlc-kiro/.kiro/tools/aidlc-log.ts b/payload/aidlc-kiro/.kiro/tools/aidlc-log.ts
-index 7936252..96f9f9d 100644
+index 7936252..6cbe766 100644
 --- a/payload/aidlc-kiro/.kiro/tools/aidlc-log.ts
 +++ b/payload/aidlc-kiro/.kiro/tools/aidlc-log.ts
 @@ -13,6 +13,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSy
  import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
  import { fileURLToPath } from "node:url";
  import { appendAuditEntry, appendAuditEntryUnlocked } from "./aidlc-audit.ts";
-+import { CREW_REVIEWER, CREW_SPAWN_TOOL, CREW_STAGE, crewVerdictEvidence } from "./aidlc-crew-review.ts";
++import { CREW_SPAWN_TOOL, crewVerdictEvidence } from "./aidlc-crew-review.ts";
  import { prepareReviewCopy, removeReviewCopy, sweepReviewCopies } from "./aidlc-kiro-review-copy.ts";
  import {
    askedQuestionFields,
@@ -1060,10 +1486,10 @@ index 7936252..96f9f9d 100644
      // The reviewer is told which files another open piece of work in this
      // folder claims, as the build was, so it raises no finding about them.
      const otherWork = workspaceStage ? otherOpenWorkClaims(pd, flags.stage) : [];
-+    const crewDispatch = flags.stage === CREW_STAGE && flags.reviewer === CREW_REVIEWER &&
-+      !flags.unit && !dispatchAgent && reviewFile && requestId
++    const crewDispatch = !swarmUnit && !dispatchAgent && reviewFile && requestId &&
++      (flags.single !== "true" || flags.stage === "domain-design")
 +      ? { tool: CREW_SPAWN_TOOL, arguments: {
-+        agent: CREW_REVIEWER, cwd: pd, task: `Write the review only to ${reviewFile}\nReview request: ${requestId}\n`,
++        agent: flags.reviewer, cwd: pd, task: `Write the review only to ${reviewFile}\nReview request: ${requestId}\n`,
 +      } }
 +      : null;
      console.log(JSON.stringify({
@@ -1112,8 +1538,46 @@ index 7936252..96f9f9d 100644
          const left = finished === null
            ? null
            : recordedReviewFileDigest(finished.block, readFrom.draftRelativeToRecord);
+diff --git a/payload/aidlc-kiro/.kiro/tools/aidlc-testing-posture.ts b/payload/aidlc-kiro/.kiro/tools/aidlc-testing-posture.ts
+index b7c39da..d042e70 100644
+--- a/payload/aidlc-kiro/.kiro/tools/aidlc-testing-posture.ts
++++ b/payload/aidlc-kiro/.kiro/tools/aidlc-testing-posture.ts
+@@ -6062,6 +6062,10 @@ function flagValue(args: string[], name: string): string | undefined {
+   return index >= 0 ? args[index + 1] : undefined;
+ }
+
++export function crewBriefDigest(brief: string): string {
++  return createHash("sha256").update(brief).digest("hex");
++}
++
+ function targetFromArgs(
+   args: string[],
+   subcommand: "fingerprint" | "verify" | "begin" | "brief" | "restore",
+@@ -6254,7 +6258,21 @@ export function main(argv: string[]): void {
+         for (const notice of assembled.changeNotices ?? []) {
+           console.error(JSON.stringify({ note: notice }));
+         }
+-        process.stdout.write(assembled.brief);
++        const expected = argv.indexOf("--crew-verify");
++        const digest = crewBriefDigest(assembled.brief);
++        if (expected >= 0 && argv[expected + 1] !== digest) {
++          throw new Error("The current approved brief differs from the Crew dispatch. Stop and report the drift.");
++        }
++        if (argv.includes("--crew-ref")) {
++          const args = target.unit === null ? "--stage-level" : `--unit '${target.unit.replaceAll("'", "'\\''")}'`;
++          const markers = assembled.brief.split("\n", 2).join("\n");
++          process.stdout.write(`${markers}\nAIDLC-CREW-BRIEF: ${digest}\n` +
++            `Read the complete approved plan and test instructions first by running ` +
++            `bun .kiro/tools/aidlc-testing-posture.ts brief ${args} --crew-verify ${digest}\n` +
++            "Stop if that command refuses the handoff. Follow its output verbatim.");
++        } else {
++          process.stdout.write(assembled.brief);
++        }
+         return;
+       }
+       case "reply":
 diff --git a/payload/manifest.json b/payload/manifest.json
-index 8fe8a5e..72ceef3 100644
+index 8fe8a5e..732661a 100644
 --- a/payload/manifest.json
 +++ b/payload/manifest.json
 @@ -13,8 +13,8 @@
@@ -1122,19 +1586,118 @@ index 8fe8a5e..72ceef3 100644
    "stageCount": 33,
 -  "payloadDigest": "4c344a98e1ae1804d010a0b8739ce6b031b765bd60ff47f129a8b676ee69b266",
 -  "fileCount": 373,
-+  "payloadDigest": "cac49bff3247b60f2da13be0099a7bdd3d14c0217667e34aebc8b7fc5c18bc48",
++  "payloadDigest": "97666b408a135354bb04154e4bfbf7da8f3c44b4b79eb7d971e28d816e87e4a3",
 +  "fileCount": 376,
    "mergeTargets": {
      ".kiro/settings/cli.json": {
        "strategy": "json-managed-keys",
+@@ -66,8 +66,8 @@
+   "files": [
+     {
+       "path": ".kiro/agents/aidlc-architect-agent.json",
+-      "sha256": "9b43e633cff6bdaa21af3531f9cd922972982b00a98b902c781bb034fcdf320d",
+-      "size": 12290,
++      "sha256": "9cfa2b928ab2bca90ae91eea16b0f5e4c0b2fe7b44ac62254a6d2b8e1a851e5f",
++      "size": 12656,
+       "ownership": "framework-mutable"
+     },
+     {
+@@ -78,8 +78,8 @@
+     },
+     {
+       "path": ".kiro/agents/aidlc-architecture-reviewer-agent.json",
+-      "sha256": "e75ecfe4870a944bc56e60fc6b647776760cf06f38f270f76cbb49cc259644bf",
+-      "size": 12854,
++      "sha256": "fc2fedc68b99a0e9f2eb6d1e740217d54e5fb5357ac6ec6cb2b27c2c41a18c9d",
++      "size": 13220,
+       "ownership": "framework-mutable"
+     },
+     {
+@@ -138,8 +138,8 @@
+     },
+     {
+       "path": ".kiro/agents/aidlc-design-agent.json",
+-      "sha256": "ae0ab377a58e4fa7784490fee2c941b979824e5712a14ca7dca005a396d017bf",
+-      "size": 12252,
++      "sha256": "5b065d48d16d355589b85f94593e4ec15e3025c97d3588ba90c1d9ff966223a0",
++      "size": 12618,
+       "ownership": "framework-mutable"
+     },
+     {
+@@ -150,8 +150,8 @@
+     },
+     {
+       "path": ".kiro/agents/aidlc-developer-agent.json",
+-      "sha256": "31a4393f533b8e3c8f0633f6e2549af74409657b6ceeed4298f927e927d3539b",
+-      "size": 12502,
++      "sha256": "5c49c39d314e7cdfe26a3477e707f071f7d5b1e958932420694d72ae44ea1968",
++      "size": 12868,
+       "ownership": "framework-mutable"
+     },
+     {
+@@ -162,8 +162,8 @@
+     },
+     {
+       "path": ".kiro/agents/aidlc-devsecops-agent.json",
+-      "sha256": "3d3c66877887db2dbe077113e87338dbb98d05352bea826761be7ba34a2f53f9",
+-      "size": 12270,
++      "sha256": "85614c9e8aa20e7d81f86a7eb520cec2f666e15777992cb332eaae7a88749d41",
++      "size": 12636,
+       "ownership": "framework-mutable"
+     },
+     {
+@@ -186,8 +186,8 @@
+     },
+     {
+       "path": ".kiro/agents/aidlc-pipeline-deploy-agent.json",
+-      "sha256": "a860c85918c3a31c0160a3eee29b80c58a22ff52c6bd3c0693aec6b27f987fb9",
+-      "size": 12293,
++      "sha256": "91a01e58b22186e908164a14b4cee19975198bec97ca7124b251ec14ee8cf7a0",
++      "size": 12659,
+       "ownership": "framework-mutable"
+     },
+     {
+@@ -198,8 +198,8 @@
+     },
+     {
+       "path": ".kiro/agents/aidlc-product-agent.json",
+-      "sha256": "998918e44ca9a5cbc28d38df90fbe5aff2f1545683e61c82c2a7267ed3df66e0",
+-      "size": 12280,
++      "sha256": "6eec5363bc3e3d4d57f6fca9cc3c7923db4663adc95093a4f0d7db303bf2b7e5",
++      "size": 12646,
+       "ownership": "framework-mutable"
+     },
+     {
+@@ -210,8 +210,8 @@
+     },
+     {
+       "path": ".kiro/agents/aidlc-product-lead-agent.json",
+-      "sha256": "b28f9dd8118c702cdee5f4f24f76ea5b579a4773dafa395ed9817d12363b9dd7",
+-      "size": 12788,
++      "sha256": "a0152519616f708018fcf7e641cebc37fb964f8ef5242d3d30fd7c38e8ba6613",
++      "size": 13154,
+       "ownership": "framework-mutable"
+     },
+     {
+@@ -222,8 +222,8 @@
+     },
+     {
+       "path": ".kiro/agents/aidlc-quality-agent.json",
+-      "sha256": "80f614b1d5774454e963720c81313c14b56b563a433a1037e7dc0f76d6648e72",
+-      "size": 12257,
++      "sha256": "1aae0df8c7c7c51f2850f79c3040d6f022c5ce8a39a24053d9611f32da92eb9a",
++      "size": 12623,
+       "ownership": "framework-mutable"
+     },
+     {
 @@ -234,8 +234,8 @@
      },
      {
        "path": ".kiro/agents/aidlc.json",
 -      "sha256": "2631f2e4fd7b6bc1a910cc4a5a8c3f9a2cc81c2e00e2959c3ac00db7f820fc86",
 -      "size": 15829,
-+      "sha256": "6679d67f6cd4dfc19e9e52c553e15e21569de175f52ba7c68167d24c115186c1",
-+      "size": 16828,
++      "sha256": "5fe40be450787b5e3f3af4807f79a22dc5b7fe02d4a7d2481802864f64167d4c",
++      "size": 16426,
        "ownership": "framework-mutable"
      },
      {
@@ -1144,8 +1707,19 @@ index 8fe8a5e..72ceef3 100644
        "path": ".kiro/aidlc-common/protocols/stage-protocol-reviewer.md",
 -      "sha256": "701abea7b7119d3165368f76f461b675168d561903a7112b39205fd8e898efd3",
 -      "size": 40658,
-+      "sha256": "155e80b45a0d68778c70273cda8427c48b44ea6c1f363693ad7fa538875762df",
-+      "size": 41373,
++      "sha256": "f0f84ba923c62e02347aff2aa56ae94df422366771e0a856cdb6c0891234b863",
++      "size": 41162,
+       "ownership": "framework"
+     },
+     {
+@@ -342,8 +342,8 @@
+     },
+     {
+       "path": ".kiro/aidlc-common/protocols/stage-protocol.md",
+-      "sha256": "25aa1852dbe502b7da589dd31445a85dd3f002040e4d2cef782a43ab16a6f4a9",
+-      "size": 94986,
++      "sha256": "84d6e48a208fbdcb7db357df5540220b0dbce1e33b08401c8c4110b40a51794f",
++      "size": 95350,
        "ownership": "framework"
      },
      {
@@ -1155,14 +1729,14 @@ index 8fe8a5e..72ceef3 100644
      },
 +    {
 +      "path": ".kiro/hooks/aidlc-crew-reviewer-dispatch.ts",
-+      "sha256": "958986c1c6b145cd52ff0dfdffe68c8fba3819185f796a7809696ac13f3f288a",
-+      "size": 11490,
++      "sha256": "e603bfc126270faf812be568477d9edb342ef6d9366a4f8fa53945c92e90873a",
++      "size": 17103,
 +      "ownership": "framework"
 +    },
 +    {
 +      "path": ".kiro/hooks/aidlc-crew-reviewer-scope.ts",
-+      "sha256": "3ec48c0b22c1c6f0bb205c307d81ad151e24cdb54dddcc34bbc9a00515b9479a",
-+      "size": 5230,
++      "sha256": "0ba267d87856895bd88d06beedfe98aa31b863bf9181e2dd62b0146ab5bf86ca",
++      "size": 7529,
 +      "ownership": "framework"
 +    },
      {
@@ -1180,16 +1754,16 @@ index 8fe8a5e..72ceef3 100644
        "path": ".kiro/hooks/aidlc-kiro-adapter.ts",
 -      "sha256": "6f4e21da9391fdb97c9a97e266e42a37173073a43c5a742afb8183b8f39070b9",
 -      "size": 69128,
-+      "sha256": "8ca38cf371db541ccf995a252c74f053172ee7074571e443e00df876535b0d98",
-+      "size": 71689,
++      "sha256": "f3177fdc76dac0aed2c906670036b87385c24aa33a2adcb4de4a44ac52dc513c",
++      "size": 73474,
        "ownership": "framework"
      },
      {
        "path": ".kiro/hooks/aidlc-log-subagent.ts",
 -      "sha256": "f4dc77ae20a46ffa4a89bab621f7c7a06a73d1e786fb29b3aa8e65b227109001",
 -      "size": 9190,
-+      "sha256": "de19c4505f4d7f6d95e9a57c5515319edbc535f73d52518967986576516788f5",
-+      "size": 11409,
++      "sha256": "694d3c90c3049f1d9d57cb5ebc958c8058b8bd6e6cd7da4f1e890f02cccb9166",
++      "size": 11540,
        "ownership": "framework"
      },
      {
@@ -1199,8 +1773,8 @@ index 8fe8a5e..72ceef3 100644
        "path": ".kiro/skills/aidlc/SKILL.md",
 -      "sha256": "08abf3c0083ee46534797448ca351edf3a8c165c515f8995d9710bd8b83d3b8d",
 -      "size": 55394,
-+      "sha256": "4fd603aaa262c52e79c4ccbfbdefa31265d7e369627ab860a74b20b29c2f03b9",
-+      "size": 55655,
++      "sha256": "4fd8ef74f3118e4a4ff6ef0880fbd64f09da61b7cc8a76a09d6f55d9a0423666",
++      "size": 56878,
        "ownership": "framework"
      },
      {
@@ -1223,17 +1797,28 @@ index 8fe8a5e..72ceef3 100644
        "path": ".kiro/tools/aidlc-log.ts",
 -      "sha256": "402ec23b6e74a4b07a85ca4a2a85332f9e30b2535ec910ac5068c1ee4c619925",
 -      "size": 256471,
-+      "sha256": "73101d036122f157a8ae376deabdf94c5865443ea2dba8854df89ad1d97c2b8f",
-+      "size": 258086,
++      "sha256": "6d65d692a1fcf011157e7e29e60bdd32b0b71f679a580d7294d0fe71b8224009",
++      "size": 258057,
+       "ownership": "framework"
+     },
+     {
+@@ -2004,8 +2022,8 @@
+     },
+     {
+       "path": ".kiro/tools/aidlc-testing-posture.ts",
+-      "sha256": "40c08c056607e8f5bd683dd53278804f30b133360e97722354986144334c8ddb",
+-      "size": 293441,
++      "sha256": "6d69d999ec19c801809a3ede76c69e4d9f0b871fffadf2a64542211c0e3e7a19",
++      "size": 294466,
        "ownership": "framework"
      },
      {
 diff --git a/tests/test_payload_crew_reviewer_flow.py b/tests/test_payload_crew_reviewer_flow.py
 new file mode 100644
-index 0000000..742b405
+index 0000000..458190f
 --- /dev/null
 +++ b/tests/test_payload_crew_reviewer_flow.py
-@@ -0,0 +1,452 @@
+@@ -0,0 +1,539 @@
 +"""Offline check of the whole Crew reviewer path: dispatch, request-run link, host completion, verdict.
 +
 +Real Bun, the real bundled hooks and the real ``log review`` of a throwaway copy of the payload. Studio's own
@@ -1511,9 +2096,6 @@ index 0000000..742b405
 +def test_the_managed_spawn_goes_through_the_conductors_existing_dispatch_checks(review):
 +    spec = json.loads((review.root / ".kiro" / "agents" / "aidlc.json").read_text())
 +    assert TOOL in spec["tools"]
-+    pre = {entry["command"].split("adapter kiro ")[1].split(";")[0]
-+           for entry in spec["hooks"]["preToolUse"] if entry["matcher"] == TOOL}
-+    assert pre == {"deliver-stage-rules", "plan-approval-guard"}
 +    server = [e["command"].split("adapter kiro ")[1].split(";")[0] for e in spec["hooks"]["preToolUse"]
 +              if e["matcher"] == "@kirocrew-core/*"]
 +    assert server == ["crew-reviewer"], "the whole Crew server is mounted, so the check covers all of its tools"
@@ -1523,7 +2105,9 @@ index 0000000..742b405
 +               "tool_input": {"agent": REVIEWER, "task": review.request["reviewFile"], "cwd": str(review.root)}}
 +    for target in ("deliver-stage-rules", "plan-approval-guard"):
 +        hook(review.root, target, "preToolUse", **{k: v for k, v in payload.items() if k != "hook_event_name"})
-+    assert "SUBAGENT_DISPATCHED" not in names(review), "only the crew-reviewer check writes a Crew dispatch row"
++    assert "SUBAGENT_DISPATCHED" not in names(review)
++    spawn(review)
++    assert names(review).count("SUBAGENT_DISPATCHED") == 1
 +    log = hook(review.root, "log-subagent", "postToolUse", **{k: v for k, v in payload.items() if k != "hook_event_name"})
 +    assert "SUBAGENT_COMPLETED" not in names(review) and log.returncode == 0
 +
@@ -1686,12 +2270,100 @@ index 0000000..742b405
 +    completed = [fields for event, fields in rows(review) if event == "REVIEW_COMPLETED"][0]
 +    assert completed["Reviewer Run Id"] == RUN
 +    assert completed["Workflow"] == "single-stage:domain-design"
++
++
++def test_pipeline_worker_uses_the_same_crew_receipt_and_host_completion(tmp_path, clock, monkeypatch):
++    root = tmp_path / "repo"
++    shutil.copytree(PAYLOAD, root)
++    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
++    (root / "calculator.py").write_text("def add(a, b):\n    return a + b\n")
++    subprocess.run(["git", "add", "calculator.py"], cwd=root, check=True)
++    subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
++                    "commit", "-qm", "Fixture"], cwd=root, check=True)
++    stage, agent, session = "reverse-engineering", "aidlc-developer-agent", "dashboard:slot"
++    bun(root, ".kiro/tools/aidlc-utility.ts", "intent-create", "--scope", "bugfix",
++        "--guard-policy", "strict", "--collaborators", "on", "--arguments", "Reject non-integer operands",
++        "--label", "integer-add")
++    hook(root, "session-start", "agentSpawn")
++    [state] = root.glob("aidlc/spaces/default/intents/*/aidlc-state.md")
++    r = S(root=root, record=state.parent, home=tmp_path / "crew-home")
++    env = {**_env(), "KIROCREW_HOME": str(r.home), "AIDLC_SESSION_OVERRIDE": SESSION,
++           "AIDLC_SESSION_OVERRIDE_SOURCE": "payload"}
++    args = ["next"]
++    for _ in range(12):
++        result = subprocess.run([BUN, ".kiro/tools/aidlc.ts", "engine", "orchestrate", *args],
++                                cwd=root, env=env, text=True, capture_output=True, check=True)
++        directive = json.loads(result.stdout)
++        if directive.get("stage") == stage and directive.get("kind") == "run-stage":
++            break
++        args = ["continue", directive["receipt"]] if directive.get("kind") == "load-steering" else ["next"]
++    assert directive.get("kind") == "run-stage" and directive.get("stage") == stage, directive
++    module = CT.studio_module("crew_reviewer")
++    reader = CT.studio_module("aidlc_reader").AidlcReader(clock)
++    snap = S(stable=True, stage=stage, canonical_path=str(root), space="default",
++             intent_dir=state.parent.name, audit=reader.read_audit(root, "default", state.parent.name))
++    data = r.home / "apps" / "aidlc-studio" / "data"
++    data.mkdir(parents=True)
++    binding = S(archived=False, paused=False)
++    slot = S(session_key=session, key="slot")
++    module.publish_scope(data, snap, binding, slot, SESSION)
++    call = {"agent": agent, "task": "Scan calculator.py", "cwd": str(root)}
++
++    def event(phase, **data):
++        return {"session_key": session, "hook_event_name": phase, "tool_name": TOOL, "tool_input": call, **data}
++
++    crew(r, event("preToolUse", tool_input={**call, "agent": "aidlc-architect-agent"}), code=2)
++    crew(r, event("preToolUse", tool_input={**call, "task": "AIDLC-STAGE: code-generation\n"
++                                                          "AIDLC-CREW-BRIEF: " + "0" * 64}), code=2)
++    assert "SUBAGENT_DISPATCHED" not in names(r)
++    crew(r, event("preToolUse"))
++    crew(r, event("preToolUse"), code=2)
++    link = ["bun", ".kiro/tools/aidlc.ts", "engine", "log", "link", "--stage", stage, "--link", agent]
++    guard = {"session_key": session, "hook_event_name": "preToolUse", "tool_name": "shell",
++             "tool_input": {"command": " ".join(link)}}
++    crew(r, guard, code=2)
++    crew(r, event("postToolUse", tool_input={**call, "task": "Different brief"},
++                  tool_response={"output": receipt(agent=agent)}))
++    assert names(r).count("SUBAGENT_DISPATCHED") == 1
++    crew(r, event("postToolUse", tool_response={"output": receipt(agent=agent)}))
++    crew(r, event("postToolUse", tool_response={"output": receipt(agent=agent)}))
++    assert names(r).count("SUBAGENT_DISPATCHED") == 2
++
++    run = r.home / "subagents" / RUN / "state.json"
++    run.parent.mkdir(parents=True)
++    run.write_text(json.dumps({"id": RUN, "agent": agent, "parent_session": session,
++                               "cwd": str(root), "task": call["task"], "provider": "kas"}))
++    snap.audit = reader.read_audit(root, "default", state.parent.name)
++    start = next(e for e in snap.audit.events if e.event == "SUBAGENT_DISPATCHED")
++    host = CT.studio_module("sessions").HostBridge(clock, logging.getLogger(__name__))
++    complete = {"kind": "single", "outcome": "ok", "agentId": RUN, "agentName": agent}
++    host_rows = [{"role": "user", "ts": start.timestamp, "meta": {"subagentCompletion": complete}},
++                 {"role": "subagent", "ts": start.timestamp,
++                  "meta": {"subagentCompletion": {**complete, "agentId": "1234567890abcdef"}}}]
++    monkeypatch.setattr(host, "_raw_rows", lambda key: host_rows)
++    assert not module.publish_completion(data, snap, binding, slot, SESSION, host)
++    host_rows.append({"role": "subagent", "ts": start.timestamp, "meta": {"subagentCompletion": complete}})
++    assert module.publish_completion(data, snap, binding, slot, SESSION, host)
++    crew(r, guard)
++    crew(r, guard)
++    rows_for_run = [fields for name, fields in rows(r) if name == "SUBAGENT_COMPLETED"]
++    assert len(rows_for_run) == 1 and rows_for_run[0]["Agent ID"] == RUN
++
++    stage_dir = state.parent / "inception" / stage
++    stage_dir.mkdir(parents=True, exist_ok=True)
++    scan = stage_dir / "developer-scan.md"
++    scan.write_text("# Scan\nThe two operands are added without validation.\n")
++    result = subprocess.run([BUN, *link[1:], "--artifact", str(scan.relative_to(root))], cwd=root,
++                            env=env, text=True, capture_output=True)
++    assert result.returncode == 0, (result.stdout, result.stderr)
++    assert "PIPELINE_LINK_COMPLETED" in names(r)
++    crew(r, event("preToolUse", tool_input={**call, "agent": "aidlc-architect-agent", "task": "Synthesize the scan"}))
 diff --git a/tests/test_payload_crew_reviewer_preflight.py b/tests/test_payload_crew_reviewer_preflight.py
 new file mode 100644
-index 0000000..7b7e2f9
+index 0000000..8f5e2fd
 --- /dev/null
 +++ b/tests/test_payload_crew_reviewer_preflight.py
-@@ -0,0 +1,249 @@
+@@ -0,0 +1,250 @@
 +"""Offline check of the child identity and write scope in Crew reviewer hooks."""
 +
 +import asyncio
@@ -1939,7 +2611,8 @@ index 0000000..7b7e2f9
 +    assert "no longer open" in guard("write", {"path": str(output), "text": "draft"}, code=2)
 +    snapshot.audit = reader.read_audit(repo, "default", parent_record.name)
 +    scope_module.publish_scope(data_dir, snapshot, binding, slot, parent_acp)
-+    assert not list((data_dir / "crew-reviewer").glob("*.json"))
++    [scope_path] = (data_dir / "crew-reviewer").glob("*.json")
++    assert "requestId" not in json.loads(scope_path.read_text())
 +    assert not output.exists()
 diff --git a/tests/test_payload_host_notice.py b/tests/test_payload_host_notice.py
 index 7b3b5ae..8ad48a6 100644
@@ -1985,7 +2658,7 @@ index e525d00..800ae14 100644
 +++ b/tests/test_sessions.py
 @@ -527,6 +527,35 @@ def test_recent_rows_filters_roles_newest_first_and_redacts(bridge):
      assert len(bridge.recent_rows(SLOT, since_ts=TS, limit=1)) == 1
- 
+
  
 +def test_reviewer_completion_requires_matching_host_terminal_evidence(bridge, monkeypatch):
 +    run = "0123456789abcdef"

@@ -1,6 +1,6 @@
 # AI-DLC közös specialistadelegálás – megvalósítási terv
 
-**Állapot, 2026-12-11.** A tulajdonos jóváhagyta az implementációt. Az üzeneteredet és a worker eszközbemenetének átadása offline ellenőrzött. A közös delegálás a jogosultsági előfeltételnél tart. A rövid élő próba a valódi tervjóváhagyás után a megvalósítást és a független review-t is lefedi. [Aktuális állapot és próbafeladat](NEXT_STEP.md)
+**Állapot, 2026-12-11.** A tulajdonos jóváhagyta az implementációt, a Crew globális workerindítási kapcsolóját és a pontos `spawn_run` grantet. A közös dispatch/receipt útvonal az offline pipeline próbában eljutott az AI-DLC natív linknyugtájáig. A rövid élő próba a valódi tervjóváhagyást, a megvalósítást és a független review-t is lefedi. [Aktuális próba](NEXT_STEP.md)
 
 ## Kiinduló állapot és bizonyíték
 
@@ -66,6 +66,8 @@ Az élő próba elfogadási bizonyítéka egy összefűzött, session/run ID-hoz
 - Ha a pontos `spawn_run` engedély nem működik a többi Crew MCP eszköz tiltása és az AI-DLC hookok megtartása mellett, állj meg; ne adj általános szerver-hozzáférést.
 - A reviewer-pilotnál a kiválasztott modell és a kreditszám nem volt teljesen igazolható. Élő futás előtt legyen meg az elfogadott tesztbrief és költségkeret; az alábbi terv nem tekinti a korábbi pilotot modellrouting-átvételnek.
 
-## Jelenlegi döntési határ
+## Telepített konfiguráció és élő ellenőrzés
 
-A Crew KAS projektprofil nem érvényesíti a projekt `allowedTools` mezőjét, és az eszközhívás jóváhagyása önmagában nem engedélyezi a worker tényleges indítását. Az offline ellenőrzés és a jóváhagyási lehetőségek a [próba előfeltételeinél](NEXT_STEP.md) szerepelnek. Az 5. lépés korábbi, csak tervezésig tartó próbája helyett a rövid próbafeladat az engedélyezett megvalósítást és az azt követő független review-t is kéri.
+Az eszköz hívását és a worker indítását a Crew két natív ellenőrzése kezeli. Az operator grant csak az `@kirocrew-core/spawn_run` azonosságot engedélyezi, és az AI-DLC PreToolUse továbbra is fut. A `hooks.auto_approve_subagent_spawn` a gateway összes egyéb jogosult workerindítására is vonatkozik. A worker eszközjóváhagyási policy és az AI-DLC emberi gate-ek külön érvényesülnek.
+
+Az 5. pont korábbi, csak tervezésig tartó próbája helyett a [kalkulátor próba](NEXT_STEP.md) a jóváhagyott implementációt és annak független Code Generation review-ját méri. A ténylegesen szolgált modellek és kreditek az élő futás elfogadási bizonyítékai.
