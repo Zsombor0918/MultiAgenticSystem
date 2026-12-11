@@ -1,6 +1,6 @@
 # System and build plan: intelligent Crew development workflow
 
-**Current status, 2026-12-11:** The Todo reviewer pilot reached the domain-design gate. Ordinary Studio specialists now use shared Crew dispatch and completion checks. The short calculator workflow tests the real approval, implementation, review and usage on the next live run. See the [trial steps](docs/NEXT_STEP.md) and [offline evidence](integrations/aidlc-crew/README.md).
+**Current status, 2026-12-11:** The Todo reviewer pilot reached the domain-design gate. The calculator workflow completed with a Crew-dispatched developer and reviewers, real human approvals, implementation and passing tests. The pilot also exposed extra review loops and permission limitations; it does not establish all specialist paths or independently confirm the served models. See the [pilot record and remaining limits](integrations/aidlc-crew/README.md) and [runbook](docs/NEXT_STEP.md).
 
 **2026-11-21:** Crew 0.13.0 passed native skill synchronization. The local reset removed failed CrewLab intents, Studio actions and saved Crew chats. CrewLab's installed harness is the target for the next planning trial. See [upgrade and reset results](docs/UPGRADE_0.13.0.md).
 

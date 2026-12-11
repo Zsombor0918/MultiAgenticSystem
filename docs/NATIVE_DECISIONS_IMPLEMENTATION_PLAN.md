@@ -1,6 +1,6 @@
 # AI-DLC közös specialistadelegálás – megvalósítási terv
 
-**Állapot, 2026-12-11.** A tulajdonos jóváhagyta az implementációt, a Crew globális workerindítási kapcsolóját és a pontos `spawn_run` grantet. A közös dispatch/receipt útvonal az offline pipeline próbában eljutott az AI-DLC natív linknyugtájáig. A rövid élő próba a valódi tervjóváhagyást, a megvalósítást és a független review-t is lefedi. [Aktuális próba](NEXT_STEP.md)
+**Állapot, 2026-12-11.** A jóváhagyott közös dispatch megvalósult; a calculator élő próba emberi tervjóváhagyással, delegált implementációval és független review-val lezárult. A ténylegesen kipróbált szerepek, költség és korlátok az [integrációs eredményben](../integrations/aidlc-crew/README.md#calculator-worker-pilot-2026-12-11) szerepelnek. Az alábbi szöveg az eredeti tervet és kiinduló állapotát őrzi.
 
 ## Kiinduló állapot és bizonyíték
 

@@ -1,10 +1,12 @@
-# Next live check: calculator in AI-DLC Studio
+# Completed live check: calculator in AI-DLC Studio
+
+**Result, 2026-12-11:** The existing `261211-integer-add-contract` intent reached `WORKFLOW_COMPLETED`. Seven Crew workers completed; human plan and stage approvals, delegated implementation, independent reviews and the calculator and simulator tests are recorded. The [integration record](../integrations/aidlc-crew/README.md#calculator-worker-pilot-2026-12-11) describes the results and limits. The following instructions are the preserved pilot runbook, not a request to repeat the paid workflow. Any new paid run requires its own purpose and authorization.
 
 Use the active Crew 0.13.0 gateway and Studio 2.0.1. The session, scope and receipt checks for ordinary specialists reuse the reviewer path and AI-DLC's native audit. The rollout and offline evidence are in the [integration record](../integrations/aidlc-crew/README.md).
 
 Use **CrewLab**, the existing test project in Studio, and its **default** AI-DLC space. The calculator input files are under `fixtures/calculator/`. The project-owned **calculator-pilot** scope keeps the short existing-code workflow, with strict guards, Plan Approval on, advisory review, and deployment skipped. The earlier Todo intent is at its domain-design approval gate.
 
-## Run one normal workflow
+## Historical calculator runbook
 
 1. In VS Code, choose **Tasks: Run Task → Kiro Crew: Start**. Open **Apps → AI-DLC Studio** on the dashboard that opens. In **Repos**, select **CrewLab**. Confirm that Studio reports AI-DLC installed.
 2. Open **New intent**. Pick **CrewLab**, the **default** space, and the label `integer-add-contract`. Paste the text below into **Objective**. On **Preset**, select **calculator-pilot**, depth **Minimal**, and review cap **Advisory**. Keep the scope's other defaults. Check that the preview includes Reverse Engineering, Requirements Analysis, Code Generation and Build and Test, with Deployment Pipeline and Deployment Execution skipped. Continue with **Create the intent, paused**.
@@ -18,7 +20,7 @@ Use **CrewLab**, the existing test project in Studio, and its **default** AI-DLC
 
 ## Historical first extension trial
 
-The remainder dates from November 16. The stop rule still applies to the live run above.
+The remainder dates from November 16 and describes the original bounded extension trial, not the current pilot status.
 
 Prepared: 2026-11-16. Status: **sections A/B are partially completed; live section C is NOT RUN**. Studio is installed/recorded enabled, Bun is local, payload checks and selected offline tests pass. Read [STEP_1_RESULTS](STEP_1_RESULTS.md) before resuming; do not reinstall or repeat passed checks without a changed input or concern.
 

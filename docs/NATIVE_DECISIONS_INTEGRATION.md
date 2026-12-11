@@ -1,5 +1,7 @@
 # AI-DLC delegálás a Crew natív Jev modellválasztásával
 
+**Történeti terv.** A későbbi calculator pilot eredménye és korlátai az [integrációs jegyzőkönyvben](../integrations/aidlc-crew/README.md#calculator-worker-pilot-2026-12-11) találhatók. Különösen: a Crew requested/resolved mezője önmagában nem független bizonyíték a ténylegesen kiszolgált modellre.
+
 **2026-11-22 · Végleges technikai terv jóváhagyásra.** A viszonyítási alap Kiro Crew 0.13.0, Kiro CLI 2.37.0 / KAS 0.66.70, AI-DLC Studio 2.0.1 (`8b3881d…`) és a csomagolt AI-DLC 2.11.3 (`a8721be3…`). A sorrendet, a fájlokat és az átvételi feltételeket a [megvalósítási terv](NATIVE_DECISIONS_IMPLEMENTATION_PLAN.md) rögzíti.
 
 ## Két egymásra épülő fázis
