@@ -49,7 +49,7 @@ This shortlist is open to revision. Try a better candidate, compare a few focuse
 | Metering | Crew ledger/account views; [agentic-coding-harness](https://github.com/sblattj/agentic-coding-harness) conditional donor | Per-run resource data, credit/token distinctions, parser/data-model reuse | Candidate's own Kiro calibration warns proxy credit estimates can diverge substantially from session data. Preserve native Crew sources; partial data is not zero |
 | Skill intake | Reviewed source and licensed revisions; Sentry/Cisco scanner candidates | Existing skill inspection/scanning procedures | A scanner is useful evidence, not proof of compatibility or complete safety; add only the needed intake tooling |
 
-Choose one primary lifecycle/library, retaining Crew's native services. A lifecycle engine and Crew's session runtime can coexist with explicit ownership of state, approval, dispatch, and recovery. The [next trial](NEXT_STEP.md) checks the actual existing Crew extension, without benchmarking or replacing Crew.
+Choose one primary lifecycle/library, retaining Crew's native services. A lifecycle engine and Crew's session runtime can coexist with explicit ownership of state, approval, dispatch, and recovery. The [calculator trial](NEXT_STEP.md) exercised the existing Crew extension; its actual results and remaining gaps are in the [integration record](../integrations/aidlc-crew/README.md).
 
 ## Findings the integration must respect
 

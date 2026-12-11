@@ -2,6 +2,8 @@
 
 Historical snapshot: 2026-11-16. Reuse Crew's native catalogue; this is a small evidence overlay, not a replacement capability database.
 
+**Latest pilot:** The December calculator workflow exercised Crew `spawn_run`, completion, human gates and worker usage for selected roles. See the [integration record](../integrations/aidlc-crew/README.md#calculator-worker-pilot-2026-12-11) for current evidence and remaining limits; the table below is historical.
+
 **Later evidence, 2026-11-21:** Crew 0.13.0 and Studio 2.0.1 completed a live CrewLab trial with real human approvals, four identifiable native Kiro child invocations, an independent code review and recorded parent-turn credits. Project hooks ran on that route. Full specialist-profile projection failed; applied model/effort, child-level credit attribution, negative gate checks and cross-backend routing remain unverified. The original task's documentation update was missed. See the [trial audit](CREWLAB_TRIAL_REPORT.md) for the complete evidence and qualifications. The table below records the earlier preparation state, not current live status.
 
 | Area | Existing surface | Current evidence / limit |

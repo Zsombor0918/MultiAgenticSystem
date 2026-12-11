@@ -1,5 +1,7 @@
 # CrewLab AI-DLC Studio end-to-end trial audit
 
+This is the November 21 oversell trial, not the later completed calculator pilot. See the [calculator pilot record](../integrations/aidlc-crew/README.md#calculator-worker-pilot-2026-12-11) for the later evidence and its limits.
+
 **2026-11-21 · Overall PARTIAL.** Crew 0.13.0 and Studio 2.0.1 completed the seven-stage AI-DLC bugfix run on KAS with real human approvals, four distinct Kiro sub-executions and eight passing tests. The code fixes the oversell bug. The original task remains incomplete because its approved and verified fix still has the known-bug warning and lacks updated behavior documentation. The trial also leaves gaps in permission enforcement, per-agent telemetry and cross-backend routing.
 
 This audit covers intent `01a1ff53-374c-7471-a7fe-b626fa97f29a`, CrewLab baseline `5871c68`, and ACP session `sess_4243fd9e-9f92-49c7-9bc4-b6d396feddba`. It uses existing evidence only. No test or workflow was rerun and no model or worker was started during the audit. **PASS** means demonstrated. **PARTIAL** means a narrower result was demonstrated. **FAIL** means evidence contradicts the requirement. **NOT VERIFIED** means records cannot establish it. **NOT RUN** means the exercise or check did not occur in this trial.

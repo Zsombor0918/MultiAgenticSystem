@@ -2,9 +2,9 @@
 
 **Current status, 2026-12-11:** The Todo reviewer pilot reached the domain-design gate. The calculator workflow completed with a Crew-dispatched developer and reviewers, real human approvals, implementation and passing tests. The pilot also exposed extra review loops and permission limitations; it does not establish all specialist paths or independently confirm the served models. See the [pilot record and remaining limits](integrations/aidlc-crew/README.md) and [runbook](docs/NEXT_STEP.md).
 
-**2026-11-21:** Crew 0.13.0 passed native skill synchronization. The local reset removed failed CrewLab intents, Studio actions and saved Crew chats. CrewLab's installed harness is the target for the next planning trial. See [upgrade and reset results](docs/UPGRADE_0.13.0.md).
+**Historical, 2026-11-21:** Crew 0.13.0 passed native skill synchronization and a local reset prepared CrewLab. See [upgrade and reset results](docs/UPGRADE_0.13.0.md). Later trials are described above.
 
-Updated: 2026-11-16. Status: extension preparation complete; the first VS Code startup failure has a user-approved launcher correction applied. Four startup tests and the real Crew doctor pass. Awaiting the actual task retry; live planning/review remains unrun. See [step 1 results](docs/STEP_1_RESULTS.md).
+**Historical, 2026-11-16:** The initial startup failure and approved correction are preserved in [step 1 results](docs/STEP_1_RESULTS.md). This is not the current runtime status.
 
 This plan follows the user's clarified workflow. Smart delegation, model/effort selection, a reusable skill and agent system, credit monitoring, and context handling are core requirements. “Minimal work” means choosing the lowest practical total implementation and maintenance effort while preserving those requirements. Existing components are preferred; a small custom implementation is acceptable when it is the better fit.
 
@@ -113,7 +113,7 @@ Start with visible thresholds, bounded runs, and phase decisions. Our research d
 
 ## 6. Reuse decisions from the research
 
-The current [Crew extension research](docs/research/CREW_EXTENSIONS_2026-11-16.md) and [extension source inventory](docs/research/CREW_EXTENSION_SOURCES_2026-11-16.json) inspect native apps, the registry and actual Crew extensions. The [broader comparison](docs/research/COMPLETE_SYSTEMS_2026-11-16.md) supplies library/adapter research. Studio has now been installed and recorded enabled, with focused offline checks passing; live integration is still untested. [Research alignment](docs/RESEARCH_ALIGNMENT.md) maps requirements, and [component decisions](docs/COMPONENT_DECISIONS.md) records the exact adoption.
+The current [Crew extension research](docs/research/CREW_EXTENSIONS_2026-11-16.md) and [extension source inventory](docs/research/CREW_EXTENSION_SOURCES_2026-11-16.json) inspect native apps, the registry and actual Crew extensions. The [broader comparison](docs/research/COMPLETE_SYSTEMS_2026-11-16.md) supplies library/adapter research. Studio is installed and the calculator pilot exercised its Crew integration live; coverage and limitations are in the [integration record](integrations/aidlc-crew/README.md). [Research alignment](docs/RESEARCH_ALIGNMENT.md) maps requirements, and [component decisions](docs/COMPONENT_DECISIONS.md) records the exact adoption.
 
 - **Native Crew reuse:** Spec Builder provides requirements/design/tasks and approval-hash handling; Code Review Sage provides separate PR review. Reuse native capability cards, live models/effort, Decisions/optional model derivation, context controls, usage/account data and work/session records before adding equivalent services.
 - **First existing Crew-extension trial:** **AI-DLC Studio 2.0.1**, pinned to `8b3881d4737399c3394d8d187f102a5c95d6e528`, bundles AI-DLC **2.11.3 plus four documented Crew compatibility patches**. It supplies a specialist lifecycle and approval/evidence UI. The catalog currently lists older Studio 1.0.1; distinguish versions. Verify the extension's route-specific hooks, required plan gates and Crew-worker mapping, not the Crew runtime choice.
@@ -121,14 +121,14 @@ The current [Crew extension research](docs/research/CREW_EXTENSIONS_2026-11-16.m
 - **Upstream lifecycle source:** AWS **AI-DLC 2.11.4** is distinct from Studio's patched bundle. Prefer Studio's existing bridge first; Crew already runs supported spec hooks where needed, so an omitted native hook advertisement alone is not a blocker. Its usage producer still does not cover Kiro/Codex.
 - **Closest full-team alternative:** **metaswarm 0.16.0**, with specialist roles, planning/review gates, role model maps, and external tools. BEADS, native team behavior, fan-out, and Kiro mapping make it a larger adaptation. Its cost estimates are not Kiro credit monitoring.
 - **Earlier findings retained:** AgentSys 5.14.0 really had a full workflow, but a pinned external plugin source returned 404. Current AgentSys/Foreman is a different workflow with review/merge defaults to adapt. GSD, Superpowers, Workgraph, and ADW remain evaluated alternatives/donors rather than assumed dependencies.
-- **Smart delegation:** Crew's optional `model_route_derive` already uses live credit multipliers and can route eligible unpinned subagent starts. Reuse it and supported spawn/profile controls. Add/adapt only missing backend/role/effort/context/remaining-allowance decisions; ADW's router is within a backend. None of the inspected extensions establishes the whole requested policy by itself.
+- **Smart delegation:** Crew supports optional `model_route_derive` and routing for eligible unpinned subagent starts. The local KAS pricing path reported `unpriced`, so the pilot used configured tier-to-model mappings; see the [integration record](integrations/aidlc-crew/README.md). Reuse supported spawn/profile controls. Add/adapt only missing backend/role/effort/context/remaining-allowance decisions; ADW's router is within a backend. None of the inspected extensions establishes the whole requested policy by itself.
 - **Monitoring and context:** retain native Crew usage/account sources, context inheritance, and selected library's compact/JIT artifacts. The agentic-coding-harness parser/data model is a conditional donor; its own Kiro calibration warns against assuming proxy estimates are actual credits. Repomix/Aider remain optional if native repo reading proves insufficient.
 
 Choose one lifecycle/library and give stage state, approval, dispatch, and recovery clear owners. A lifecycle engine can coexist with Crew's session runtime; avoid competing autonomous dispatchers. Resolve exact files, dependencies, license, and compatibility before importing. TARS remains the architectural inspiration; no public TARS installer was established. A failed trial triggers the explicit rethink rule, not an automatic install of the next suite.
 
 ## 7. Incremental implementation order
 
-The next executable slice is [the AI-DLC Studio extension trial](docs/NEXT_STEP.md). It uses an existing Crew app, preserves the VS Code start path, and stops at technical-plan approval. It includes a copyable prompt, exact versions, unknowns, extension acceptance checks and the user's stop-on-first-mandatory-failure rule. It does not authorize the rest of implementation in the same run.
+The bounded Studio calculator trial in [the pilot runbook](docs/NEXT_STEP.md) has completed. Its observed results and unresolved limits are recorded in the [integration record](integrations/aidlc-crew/README.md). The following steps remain the broader product roadmap, not a claim that the next paid run is authorized.
 
 Develop directly here. For each step: assemble one useful capability, check it in the real Crew path, update the evidence/status, and commit. No Git worktree is needed for this repository. Every step preserves the single VS Code startup task. First-time setup, login, and genuine approval decisions may require user action.
 
@@ -177,8 +177,8 @@ Grow the curated specialist/skill library, tune routing and context, and add par
 - [x] Earlier research and supplied research preserved; local Git repository prepared.
 - [x] Clarified target: ChatGPT/GitHub intake, approved actionable planning (optional second stage), smart multi-tool delegation, reusable agents/skills, monitoring, and context handling.
 - [x] Single VS Code startup and direct Git commits established as project requirements.
-- [x] Broad complete-system comparison and pinned first-candidate trial plan documented; live workflow compatibility remains untested.
-- [x] Studio 2.0.1 installed/recorded enabled, local Bun prepared, 373 payload hashes verified, 89 focused upstream checks and three launcher checks passed; live extension trial remains pending.
+- [x] Broad complete-system comparison and pinned first-candidate trial plan documented; later live pilot evidence is recorded separately.
+- [x] Studio 2.0.1 installed and its Crew integration exercised in the completed calculator pilot; see the integration record for exact versions, tests and scope.
 - [ ] Step 1: capability catalogue, exact component choices, and shared library availability.
 - [ ] Step 2: coordinator-visible usage/allowance and controlled context handoffs.
 - [ ] Step 3: skill/agent selection and capability/usage-aware model/effort routing.

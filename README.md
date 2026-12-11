@@ -1,69 +1,56 @@
-# Intelligent Crew Development Workflow
+# MultiAgenticSystem — intelligent Crew development workflow
 
-A reusable, TARS-inspired AI development system built by assembling existing Kiro Crew capabilities and compatible skills, agent profiles, routing policies, and monitoring components. It should work across software projects, including KovacsTrader.
+MultiAgenticSystem aims to make **Kiro Crew** a reusable, project-aware AI development team. The owner discusses an idea in ChatGPT, approves a strategic GitHub issue, and gives it to Crew. Crew should understand the target repository, produce an actionable plan for owner approval, coordinate suitable specialists, implement and test the approved work, obtain an independent review, and deliver a PR or report for the owner's decision.
 
-**Status (2026-12-11):** The CrewLab calculator pilot completed its AI-DLC workflow, including human plan approval, delegated implementation, independent review and tests. Crew dispatch and completion were observed for a developer and two reviewer roles; this does not prove every specialist or permission mode. Jev selected Sonnet once and Opus for six workers; the seven worker usage records total about 25.15 credits, excluding the orchestrator and other charges. Actual served models have not been independently verified. See the [integration record and limits](integrations/aidlc-crew/README.md) and [pilot runbook](docs/NEXT_STEP.md). The Todo reviewer pilot remains at its domain-design approval gate.
+This is a work in progress. The integration below is a demonstrated part of that goal, not the finished system. TARS is the architectural inspiration; there is no assumed TARS package.
 
-**Kiro Crew is our chosen foundation.** Reuse native features first, then existing Crew apps/extensions, then compatible external components, and add custom code only for uncovered gaps. AI-DLC Studio is the first extension being trialled; native Spec Builder/Code Review Sage and portable specialist libraries remain alternatives for demonstrated gaps.
+## Intended workflow
 
-## The intended experience
+`Idea → approved GitHub issue → repository-grounded plan → owner approval → implementation and tests → independent review → PR/report → owner decision`
 
-Discuss your ideas in **ChatGPT**, agree the goal, and create the strategic issue through the **GitHub plugin**. Give that issue and the target project to **Kiro Crew**. Crew then coordinates:
+A single plan is enough when it covers affected code, implementation, risks and verification. A separate technical plan and a second approval are optional for complex or uncertain work. The workflow must respect each target's instructions, permissions, Git conventions and CI. Genuine human approval remains separate from worker tool permissions.
 
-`repository-grounded, actionable plan → your review/approval → implementation → tests/CI → independent review → PR/report → your merge decision`
+Crew should select appropriate **agents, skills, backend, model, supported effort, tools and context** for each task. Capability knowledge and credit/usage-aware decisions belong in planning and execution, not just an end-of-run report. The owner should not need to launch each specialist or choose its model. These are product requirements; the pilot does not demonstrate all of them.
 
-For complex or high-risk work, Crew may first prepare a technical/solution plan for approval, followed by a separately reviewed detailed implementation plan and a second approval. **Two separate plans are an option, not a requirement.** A single plan must already contain enough concrete implementation and verification detail to approve safely.
+## What works today
 
-During planning and implementation, Crew selects suitable agents, skills, Kiro/Codex backends, models, supported reasoning effort, native tools, and context. It knows the tools' verified capabilities and uses available credit/usage information to guide decisions. You should not have to dispatch each worker or choose every model yourself.
+The active local setup uses **Kiro Crew 0.13.0**, **AI-DLC Studio 2.0.1** and its bundled **AI-DLC 2.11.3**. The launcher uses `.runtime/kirocrew-venv`; the separate 0.14.3 venv is not its active environment. Version pins, patches, setup, rollback and offline checks are in the [integration record](integrations/aidlc-crew/README.md).
 
-The reusable agent/skill library, smart delegation, credit monitoring, and smart context handling are core capabilities. We build them incrementally by importing or adapting proven components and filling demonstrated integration gaps with small amounts of code.
+In the completed CrewLab calculator pilot, AI-DLC maintained the workflow and genuine human gates while Crew `spawn_run` ran a developer, a product reviewer and architecture reviewers. Their completions reached the orchestrator and the workflow reached its end. The approved plan was implemented, independently reviewed and tested. Requirements and build-and-test also contained inline work: the pilot does not show that every stage or specialist delegates. The earlier Todo reviewer reached its domain-design approval gate.
 
-The research guides the initial choices, but we can try alternatives or write a focused component when that is simpler and more reliable. Meaningful changes in approach will be explained. We aim for a usable first integrated version in about one week; the tentative daily goals and early checkpoint are in the work plan.
+For the seven calculator workers, Jev selected **medium → Sonnet 5.5 once** and **complex → Opus 5.5 six times**. The configured simple tier points to Haiku 5.5 but was not exercised. Worker usage records total about **25.15 credits**, excluding the orchestrator and other charges. The routing uses configured tier-to-model mappings; independently verified served-model evidence and reliable native price-derived selection remain open. See the [pilot evidence and limitations](integrations/aidlc-crew/README.md#calculator-worker-pilot-2026-12-11).
 
-## Plan and research
+The pilot is a useful integration result, not a usability or cost target: it involved multiple review rounds, permission prompts and guard corrections. It does not prove all roles, normal-mode worker permissions, every backend or cross-project operation.
 
-- [Native Decisions for AI-DLC specialists](docs/NATIVE_DECISIONS_INTEGRATION.md) and [specialist delegation plan](docs/NATIVE_DECISIONS_IMPLEMENTATION_PLAN.md) — historical design and implementation plan; the integration record describes the current outcome.
-- [Crew extension research and reuse plan](docs/research/CREW_EXTENSIONS_2026-11-16.md) — current recommendation: native features, actual Crew apps, adaptable libraries, and remaining custom gaps.
-- [Broader system/library comparison](docs/research/COMPLETE_SYSTEMS_2026-11-16.md) — BMAD, AI-DLC, metaswarm, AgentSys, GSD, and others as possible sources for Crew extensions.
-- [Pilot runbook](docs/NEXT_STEP.md) — the completed calculator trial and preserved historical instructions.
-- [Component decisions](docs/COMPONENT_DECISIONS.md), [capability evidence](docs/CAPABILITIES.md), [step 1 results](docs/STEP_1_RESULTS.md), and [CrewLab trial audit](docs/CREWLAB_TRIAL_REPORT.md) — exact pins and dated evidence; the audit records the later live trial.
-- [System and build plan](WORK_PLAN.md) — the complete workflow, core capabilities, implementation order, deliverables, and progress.
-- [Research alignment](docs/RESEARCH_ALIGNMENT.md) — how the existing findings and candidate components support each requirement, including known gaps.
-- [Earlier Crew research](docs/history/RESEARCH_KIRO_WORKFLOW.md) and [usage/routing findings](docs/history/RESEARCH_COST_NOTES.md) — dated evidence and limitations.
-- [Supplied component research](docs/research/EXTERNAL_RESEARCH.md) — the existing-system shortlist; embedded citation IDs need resolving before adoption.
-- [KovacsTrader workflow reference](docs/history/KOVACS_WORKFLOW.md) — project-specific origin of the workflow, rather than universal project rules.
-- [Earlier local setup](docs/history/SETUP_AND_DELEGATION.md), [test guide](docs/history/TEST_GUIDE.md), and [results](docs/history/RESULTS.md) — historical setup and delegation evidence.
+## What remains
 
-## One start button
+- Complete and verify the **GitHub issue → Crew → reviewed plan → implementation → PR/report** path on real project work.
+- Build on Crew's native capabilities to select suitable profiles, skills, backends, supported effort and tools, and verify what workers actually receive. Broader specialist coverage, cross-backend selection and effective effort remain open.
+- Make usage, allowance and context information available to the coordinator **during** work, with clear source and coverage; worker credits from a pilot are not full task accounting or a spending limit.
+- Improve workflow efficiency and permission handling based on measured failures and unnecessary review cycles, while preserving independent review and genuine approvals.
+- Verify fresh installation/recovery and reuse on another project. Do not treat successful fixture results as a production-readiness guarantee.
 
-Open this repository in VS Code and choose **Tasks: Run Task → Kiro Crew: Start**. The launcher waits for Crew's readiness check before printing the ready link and opening the dashboard on WSL or a desktop. Use the newly opened dashboard. An older browser tab can show connection errors during a restart. Stop Crew with `Ctrl+C` in the task terminal.
+The [work plan](WORK_PLAN.md) keeps the complete requirements and incremental build order. Changes in scope or architecture are agreed with the owner. Prefer existing Crew features, then suitable extensions and compatible components, adding focused code only when needed.
 
-Every addition must fit behind this normal startup entry point. The future shared library and configuration must be available when selecting other target projects too. The task/launcher exist; the final integrated startup behavior still requires verification.
+## Start and operate
 
-## How we build it
+In VS Code, run **Tasks: Run Task → Kiro Crew: Start**. Wait for readiness and open the dashboard, then open **Apps → AI-DLC Studio**. Register the target repository explicitly and use its installed AI-DLC workflow. **CrewLab** is the dedicated local space for disposable Crew tests; it is not the product repository. Existing sessions and intents are local runtime data.
 
-1. Reuse native Crew features and trial the selected ready-made extension's planning/review gates; record exact remaining adaptations.
-2. Connect existing usage monitoring and controlled context handoffs to Crew.
-3. Assemble the reusable agent/skill library and smart model/effort delegation.
-4. Connect GitHub issue intake, right-sized repository-grounded planning/review and owner approval; add a separate implementation plan only when justified.
-5. Connect implementation, checks, independent review, and reporting.
-6. Use a real issue and confirm the workflow works with another project; improve from measured results.
+First-time installation, login, project registration and genuine approvals may still require owner action. Setup and recovery are described in the [integration record](integrations/aidlc-crew/README.md); the [calculator runbook](docs/NEXT_STEP.md) is a record of the completed pilot, not an instruction to repeat a paid run.
 
-Develop directly here and commit completed, checked steps. No Git worktree is needed for developing this repository. Each target project retains its own instructions, Git conventions, permissions, and CI.
+## Documentation and repository
 
-## Repository contents
-
-| Path | Purpose |
+| Where | Purpose |
 | --- | --- |
-| `WORK_PLAN.md` | Agreed system scope and incremental build plan |
-| `AGENTS.md` | Instructions for future contributors and AI agents |
-| `docs/RESEARCH_ALIGNMENT.md` | Requirements mapped to research and integration choices |
-| `docs/history/`, `docs/research/` | Preserved research and prior evidence |
-| `scripts/`, `.vscode/` | Existing local launcher, startup task, and artifact check |
-| `demo/` | Small fixture from the delegation investigation |
-| `integrations/aidlc-crew/` | Pinned Crew and Studio patches, setup, and reviewer evidence |
+| [WORK_PLAN.md](WORK_PLAN.md), [AGENTS.md](AGENTS.md) | Product scope, build order and contributor instructions |
+| [Integration record](integrations/aidlc-crew/README.md) | Active versions, patches, installation, verification and pilot limits |
+| [Research alignment](docs/RESEARCH_ALIGNMENT.md), [extension research](docs/research/CREW_EXTENSIONS_2026-11-16.md) | Requirements, reuse choices and supporting research |
+| [Historical results](docs/CREWLAB_TRIAL_REPORT.md), [design and implementation plan](docs/NATIVE_DECISIONS_IMPLEMENTATION_PLAN.md) | Dated evidence and decisions; not a current implementation checklist |
+| `scripts/`, `.vscode/`, `tests/` | Startup launcher, VS Code task and focused local checks |
+| `demo/` | Small source fixture; disposable execution copies belong in CrewLab |
+| `docs/history/`, `docs/research/` | Preserved research, provenance and earlier findings |
 
-Local `.runtime/` installations, session data, and generated worker artifacts stay outside Git. Version-specific setup details are historical until rechecked for the environment being used.
+This repository is developed directly with ordinary Git commits. Runtime installations, credentials, sessions and generated test artifacts under `.runtime/` stay outside Git. Separate target projects retain their own files and conventions.
 
 ## License
 
