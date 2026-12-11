@@ -6,9 +6,7 @@ The installed KAS 2.37.0 ACP server's partial-input validation stream injects
 `_meta` with `_isValid`, `_activePath` and `_completedPaths`. The hook now
 recognizes that envelope while still refusing unexpected spawn arguments.
 
-The [incremental patch](studio-reviewer-live-fixes.patch) applies to Studio
-2.0.1 after the existing [reviewer guard](studio-reviewer-guard.patch) and
-[single-stage](studio-single-stage.patch) patches. The review-request output now
+The current [consolidated patch](studio-2.0.1.patch) is based on the pinned Studio 2.0.1 source and includes the reviewer guard, single-stage and live fixes. The review-request output now
 supplies the managed tool, agent, project directory and a task prefix containing
 the exact review file and request ID. The conductor appends the usual independent
 review assignment. The normal native reviewer path remains available elsewhere.
@@ -32,5 +30,4 @@ hooks reloaded, Studio's same-version payload upgrade wrote only the two
 expected CrewLab harness files and verified all 376 payload entries. The saved
 Todo conversation, Todo and separate test intent files were checked byte for
 byte. The Todo review request was still open and bound to its original
-Studio conversation. The live reviewer, Jev model selection and human gate
-remain to be verified in that conversation.
+Studio conversation. On December 10 the live reviewer completed and the workflow reached the human approval gate. Jev classified the task as complex, while the chosen and served reviewer model were not established. The completion was incorrectly recorded as HUMAN_TURN. The three tier pins were configured afterwards.

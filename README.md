@@ -2,9 +2,7 @@
 
 A reusable, TARS-inspired AI development system built by assembling existing Kiro Crew capabilities and compatible skills, agent profiles, routing policies, and monitoring components. It should work across software projects, including KovacsTrader.
 
-**Status (2026-11-21):** Crew 0.13.0 and Studio 2.0.1 completed a live CrewLab bugfix trial. Its overall result is **PARTIAL**: real human approvals, separate Kiro workers, an independent review and eight passing tests were recorded, but the original task's documentation update was missed. Negative gate checks, full specialist permissions, cross-backend routing and per-worker usage remain unverified or incomplete. See the [trial audit](docs/CREWLAB_TRIAL_REPORT.md) for evidence and limits; the full integrated system is not yet complete.
-
-The dated status and resume statements in `WORK_PLAN.md` and `docs/NEXT_STEP.md` predate this audit. Their plans and instructions are preserved; do not interpret their older “pending” or “NOT RUN” statements as the latest evidence, or assume the later trial satisfied every mandatory check in the bounded plan. The stop-and-rethink rule remains in effect.
+**Status (2026-12-11):** Crew 0.13.0 and Studio 2.0.1 run the domain-design reviewer through Crew `spawn_run`. The Todo pilot returned a review and reached a human approval gate. Jev classified the task, but the selected and served reviewer model were not verified in that run. Crew's completion was incorrectly recorded as a `HUMAN_TURN`. The pinned patches, setup, rollback, and verification limits are in [the integration record](integrations/aidlc-crew/README.md). Historical plans and research retain their original dates.
 
 **Kiro Crew is our chosen foundation.** Reuse native features first, then existing Crew apps/extensions, then compatible external components, and add custom code only for uncovered gaps. AI-DLC Studio is the first extension being trialled; native Spec Builder/Code Review Sage and portable specialist libraries remain alternatives for demonstrated gaps.
 
@@ -63,6 +61,7 @@ Develop directly here and commit completed, checked steps. No Git worktree is ne
 | `docs/history/`, `docs/research/` | Preserved research and prior evidence |
 | `scripts/`, `.vscode/` | Existing local launcher, startup task, and artifact check |
 | `demo/` | Small fixture from the delegation investigation |
+| `integrations/aidlc-crew/` | Pinned Crew and Studio patches, setup, and reviewer evidence |
 
 Local `.runtime/` installations, session data, and generated worker artifacts stay outside Git. Version-specific setup details are historical until rechecked for the environment being used.
 

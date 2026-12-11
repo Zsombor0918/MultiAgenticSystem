@@ -1,0 +1,177 @@
+diff -ruN a/src/kiro_crew/dashboard/chat_turn/tool_approval.py b/src/kiro_crew/dashboard/chat_turn/tool_approval.py
+--- a/src/kiro_crew/dashboard/chat_turn/tool_approval.py	2026-11-19 07:05:36.000000000 +0100
++++ b/src/kiro_crew/dashboard/chat_turn/tool_approval.py	2026-11-23 03:47:28.887910167 +0100
+@@ -607,6 +607,8 @@
+         )
+         if _post_identity is not None:
+             turn._pending_tool_ids[event.tool_call_id] = _post_identity
++        if event.tool_input:
++            turn._pending_tool_inputs[event.tool_call_id] = event.tool_input
+         # A backend may name the tool only on its permission request; a
+         # ``session_send`` it names picks up its delivery receipt on its result.
+         from kiro_crew.dashboard import session_send_receipts
+diff -ruN a/src/kiro_crew/dashboard/chat_turn/tool_results.py b/src/kiro_crew/dashboard/chat_turn/tool_results.py
+--- a/src/kiro_crew/dashboard/chat_turn/tool_results.py	2026-11-19 07:05:36.000000000 +0100
++++ b/src/kiro_crew/dashboard/chat_turn/tool_results.py	2026-11-23 03:47:10.273307285 +0100
+@@ -4,6 +4,7 @@
+ from __future__ import annotations
+ 
+ import asyncio
++import json
+ from typing import TYPE_CHECKING, Any
+ 
+ if TYPE_CHECKING:
+@@ -936,12 +937,21 @@
+         # The spec's own hooks match a tool in kiro-cli's names, which KAS's
+         # call title is not; the id the turn learned for the call names it.
+         _post_identity = turn._pending_tool_ids.pop(event.tool_call_id, None)
++        # The call's own arguments, as kiro-cli's PostToolUse payload carries them: a hook
++        # that audits what was written reads the path here, not from the output.
++        _post_input = None
++        try:
++            _stated = json.loads(turn._pending_tool_inputs.pop(event.tool_call_id, "") or "null")
++            _post_input = _stated if isinstance(_stated, dict) else None
++        except ValueError:
++            pass
+         try:
+             _redacted_out_bounded = _redacted_out[:2000]
+             await _fire(
+                 turn,
+                 HOOK_EVENT_POST_TOOL_USE,
+                 tool_name=_tool_name,
++                tool_input=_post_input,
+                 tool_response={"output": _redacted_out_bounded},
+                 tool_id=(_post_identity.tool_id or None) if _post_identity else None,
+                 tool_identity=_post_identity.tool_identity if _post_identity else "",
+diff -ruN a/src/kiro_crew/dashboard/chat_turn/tool_rows.py b/src/kiro_crew/dashboard/chat_turn/tool_rows.py
+--- a/src/kiro_crew/dashboard/chat_turn/tool_rows.py	2026-11-19 07:05:36.000000000 +0100
++++ b/src/kiro_crew/dashboard/chat_turn/tool_rows.py	2026-11-23 03:47:28.887910167 +0100
+@@ -446,6 +446,8 @@
+         _raw = _raw[9:]
+     if event.tool_call_id:
+         _pending_tools[event.tool_call_id] = _raw
++        if event.tool_input:
++            turn._pending_tool_inputs[event.tool_call_id] = event.tool_input
+         # Written every time, so a reused id never keeps the names an earlier
+         # call earned; its permission request may name it further.
+         _post_identity = post_tool_identity(client, event, is_shell=bool(event.is_shell))
+@@ -795,6 +797,8 @@
+             if _refined_name.startswith("Running: "):
+                 _refined_name = _refined_name[9:]
+             _pending_tools[event.tool_call_id] = _refined_name
++        if event.tool_input and event.tool_call_id in _pending_tools:
++            turn._pending_tool_inputs[event.tool_call_id] = event.tool_input
+     except Exception:
+         logger.warning(
+             "EVENT_TOOL_CALL_UPDATE handler failed for tool_call_id=%s",
+diff -ruN a/src/kiro_crew/dashboard/chat_turn/turn_entry.py b/src/kiro_crew/dashboard/chat_turn/turn_entry.py
+--- a/src/kiro_crew/dashboard/chat_turn/turn_entry.py	2026-11-19 07:05:36.000000000 +0100
++++ b/src/kiro_crew/dashboard/chat_turn/turn_entry.py	2026-11-23 03:46:58.285608530 +0100
+@@ -632,6 +632,9 @@
+     # tool_call_id -> what the call's PostToolUse SPEC hooks match on
+     # (``spec_hooks.PostToolIdentity``), only where Crew fires them.
+     turn._pending_tool_ids = {}
++    # tool_call_id -> the call's own arguments (the JSON the harness stated), so the
++    # PostToolUse hooks get the ``tool_input`` kiro-cli's own payload carries.
++    turn._pending_tool_inputs = {}
+     # The `ts` of every row ALREADY in this slot when the turn began, so a row
+     # this turn appended can be told from one that predates it.
+     #
+diff -ruN a/src/kiro_crew/dashboard/chat_turn/turn_locals.py b/src/kiro_crew/dashboard/chat_turn/turn_locals.py
+--- a/src/kiro_crew/dashboard/chat_turn/turn_locals.py	2026-11-19 07:05:36.000000000 +0100
++++ b/src/kiro_crew/dashboard/chat_turn/turn_locals.py	2026-11-23 03:46:58.285608530 +0100
+@@ -218,6 +218,7 @@
+     _pending_dir_tool: "dict[str, str]"
+     _pending_input_digest: "dict[str, str]"
+     _pending_tool_ids: "dict[str, PostToolIdentity]"
++    _pending_tool_inputs: "dict[str, str]"
+     _pending_tools: "dict[str, str]"
+     _person_steered_turn: "bool"
+     # The permission request being decided had its PreToolUse hooks fired by the
+diff -ruN a/test/test_dashboard_chat_tool_calls.py b/test/test_dashboard_chat_tool_calls.py
+--- a/test/test_dashboard_chat_tool_calls.py	2026-11-19 07:05:36.000000000 +0100
++++ b/test/test_dashboard_chat_tool_calls.py	2026-11-23 03:51:54.775049129 +0100
+@@ -802,3 +802,83 @@
+     await _run_chat(state, slot, "hello")
+ 
+     assert fire.await_args.kwargs["session_model"] == "model-b"
++
++
++class TestPostToolUseCarriesTheCallsOwnInput:
++    """kiro-cli's PostToolUse payload names what the call was given; a hook that audits a write needs the path."""
++
++    @staticmethod
++    def _post_calls(tmp_path, monkeypatch, events):
++        from kiro_crew.dashboard.chat import _run_chat
++
++        helper = TestRunChatToolCallUpdate
++        state = helper._make_state_for_run_chat(tmp_path, monkeypatch)
++        fired = []
++
++        class _Store:
++            async def fire(self, event, context="", **kwargs):
++                fired.append((event, kwargs))
++                return []
++
++        state._hook_store = _Store()
++        slot = state.get_or_create_slot("s1")
++        client = helper._make_mock_client(events)
++        state.sessions.get_or_create = AsyncMock(return_value=(client, True, False))
++        return state, slot, fired, _run_chat
++
++    @pytest.mark.asyncio
++    async def test_the_input_stated_on_the_call_reaches_the_post_hook(self, tmp_path, monkeypatch):
++        from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TOOL_CALL, EVENT_TOOL_RESULT, LLMEvent
++
++        stated = '{"command":"create","path":"/repo/aidlc/x.md","file_text":"hello"}'
++        events = [
++            LLMEvent(kind=EVENT_TOOL_CALL, title="Write File", tool_kind="edit", tool_call_id="tc-w", tool_input=stated),
++            LLMEvent(kind=EVENT_TOOL_RESULT, title="Write File", tool_kind="edit", tool_call_id="tc-w",
++                     tool_output="Created the /repo/aidlc/x.md file.", tool_final=True),
++            LLMEvent(kind=EVENT_COMPLETE),
++        ]
++        state, slot, fired, run_chat = self._post_calls(tmp_path, monkeypatch, events)
++        await run_chat(state, slot, "hello")
++        post = [kw for event, kw in fired if event == "PostToolUse"]
++        assert len(post) == 1
++        assert post[0]["tool_input"] == {"command": "create", "path": "/repo/aidlc/x.md", "file_text": "hello"}
++        assert post[0]["tool_response"] == {"output": "Created the /repo/aidlc/x.md file."}
++
++    @pytest.mark.asyncio
++    async def test_an_input_refined_after_the_first_frame_is_the_one_passed(self, tmp_path, monkeypatch):
++        from kiro_crew.providers.base import (
++            EVENT_COMPLETE,
++            EVENT_TOOL_CALL,
++            EVENT_TOOL_CALL_UPDATE,
++            EVENT_TOOL_RESULT,
++            LLMEvent,
++        )
++
++        events = [
++            LLMEvent(kind=EVENT_TOOL_CALL, title="Running: stub", tool_kind="execute", tool_call_id="tc-s"),
++            LLMEvent(kind=EVENT_TOOL_CALL_UPDATE, title="Running: ls /tmp", tool_kind="execute", tool_call_id="tc-s",
++                     tool_input='{"command":"ls /tmp"}'),
++            LLMEvent(kind=EVENT_TOOL_RESULT, title="Running: ls /tmp", tool_kind="execute", tool_call_id="tc-s",
++                     tool_output="x", tool_final=True),
++            LLMEvent(kind=EVENT_COMPLETE),
++        ]
++        state, slot, fired, run_chat = self._post_calls(tmp_path, monkeypatch, events)
++        await run_chat(state, slot, "hello")
++        post = [kw for event, kw in fired if event == "PostToolUse"]
++        assert [kw["tool_input"] for kw in post] == [{"command": "ls /tmp"}]
++
++    @pytest.mark.asyncio
++    async def test_a_call_with_no_stated_or_unreadable_input_passes_none(self, tmp_path, monkeypatch):
++        from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TOOL_CALL, EVENT_TOOL_RESULT, LLMEvent
++
++        events = [
++            LLMEvent(kind=EVENT_TOOL_CALL, title="A", tool_kind="read", tool_call_id="t1"),
++            LLMEvent(kind=EVENT_TOOL_RESULT, title="A", tool_kind="read", tool_call_id="t1", tool_output="o", tool_final=True),
++            LLMEvent(kind=EVENT_TOOL_CALL, title="B", tool_kind="read", tool_call_id="t2", tool_input="{not json"),
++            LLMEvent(kind=EVENT_TOOL_RESULT, title="B", tool_kind="read", tool_call_id="t2", tool_output="o", tool_final=True),
++            LLMEvent(kind=EVENT_COMPLETE),
++        ]
++        state, slot, fired, run_chat = self._post_calls(tmp_path, monkeypatch, events)
++        await run_chat(state, slot, "hello")
++        post = [kw for event, kw in fired if event == "PostToolUse"]
++        assert [kw["tool_input"] for kw in post] == [None, None]
