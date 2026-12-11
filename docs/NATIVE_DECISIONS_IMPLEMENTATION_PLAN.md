@@ -1,6 +1,6 @@
 # AI-DLC közös specialistadelegálás – megvalósítási terv
 
-**Állapot: terv, implementációra még nem jóváhagyott.** Frissítve: 2026-12-11. Ez a dokumentum a reviewer-pilot utáni következő fejlesztés célját és ellenőrzési sorrendjét rögzíti. A helyi változtatásokhoz most nem nyúl.
+**Állapot, 2026-12-11.** A tulajdonos jóváhagyta az implementációt. Az üzeneteredet és a worker eszközbemenetének átadása offline ellenőrzött. A közös delegálás a jogosultsági előfeltételnél tart. A rövid élő próba a valódi tervjóváhagyás után a megvalósítást és a független review-t is lefedi. [Aktuális állapot és próbafeladat](NEXT_STEP.md)
 
 ## Kiinduló állapot és bizonyíték
 
@@ -68,4 +68,4 @@ Az élő próba elfogadási bizonyítéka egy összefűzött, session/run ID-hoz
 
 ## Jelenlegi döntési határ
 
-Ez a dokumentum megvalósítási javaslat, nem implementációs jóváhagyás. Ebben a lépésben nem módosul Crew/Studio/AI-DLC kód vagy konfiguráció, nem indul tesztintent vagy fizetős agentfutás, és nincs commitált runtime adat. Az implementáció csak a terv közös jóváhagyása után kezdődjön; az élő, több specialistás próba külön jóváhagyási és költségkaput igényel.
+A Crew KAS projektprofil nem érvényesíti a projekt `allowedTools` mezőjét, és az eszközhívás jóváhagyása önmagában nem engedélyezi a worker tényleges indítását. Az offline ellenőrzés és a jóváhagyási lehetőségek a [próba előfeltételeinél](NEXT_STEP.md) szerepelnek. Az 5. lépés korábbi, csak tervezésig tartó próbája helyett a rövid próbafeladat az engedélyezett megvalósítást és az azt követő független review-t is kéri.

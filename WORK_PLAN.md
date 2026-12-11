@@ -1,6 +1,6 @@
 # System and build plan: intelligent Crew development workflow
 
-**Current status, 2026-12-11:** the single-reviewer Crew dispatch reached the Todo domain-design human gate. Jev classification was recorded, while the applied reviewer model remains unverified. A completion was misclassified as `HUMAN_TURN`. The reproducible baseline and open limitations are in [the integration record](integrations/aidlc-crew/README.md). The dated statements below describe earlier stages. The next development proposal is [NEXT_STEP](docs/NEXT_STEP.md), subject to owner approval.
+**Current status, 2026-12-11:** The Todo reviewer pilot reached the domain-design gate. The origin fix and child tool receipt patch passed isolated offline checks. The action required before enabling shared specialist dispatch is documented with the narrower live trial in [NEXT_STEP](docs/NEXT_STEP.md). See the [integration record](integrations/aidlc-crew/README.md) for what the pin and tests cover.
 
 **2026-11-21:** Crew 0.13.0 passed native skill synchronization. The local reset removed failed CrewLab intents, Studio actions and saved Crew chats. CrewLab's installed harness is the target for the next planning trial. See [upgrade and reset results](docs/UPGRADE_0.13.0.md).
 

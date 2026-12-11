@@ -694,7 +694,7 @@ index b6e6c02..400a955 100644
      const toolName = parsed.tool_name ?? "";
      if (!DISPATCH_TOOLS.has(toolName.toLowerCase())) return;
 diff --git a/payload/aidlc-kiro/.kiro/hooks/aidlc-kiro-adapter.ts b/payload/aidlc-kiro/.kiro/hooks/aidlc-kiro-adapter.ts
-index 6a8c26b..55530f3 100644
+index 6a8c26b..33c5873 100644
 --- a/payload/aidlc-kiro/.kiro/hooks/aidlc-kiro-adapter.ts
 +++ b/payload/aidlc-kiro/.kiro/hooks/aidlc-kiro-adapter.ts
 @@ -74,6 +74,9 @@ import { terminalDispatcherArgv } from "../tools/aidlc.ts";
@@ -707,16 +707,19 @@ index 6a8c26b..55530f3 100644
  
  const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
  // The agent-v1 hook's default max_output_size is 10 KiB, independently of
-@@ -83,7 +86,7 @@ const PROMPT_HOOK_MAX_BYTES = 10 * 1024;
+@@ -83,8 +86,10 @@ const PROMPT_HOOK_MAX_BYTES = 10 * 1024;
  // or a `.kiro/tools/aidlc*.ts` file.
  const AIDLC_COMMAND = /(?:^|[\s"'`;&|(])(?:aidlc|[^\s"'`;&|()]*[\\/]tools[\\/]aidlc[\w.-]*\.ts)(?=$|[\s"'`;&|)])/;
  
 -interface KiroHookInput {
 +interface KiroHookInput extends CrewReviewerEvent {
    hook_event_name?: string;
++  session_key?: string;
++  crew_prompt_origin?: string;
    cwd?: string;
    session_id?: string;
-@@ -177,6 +180,19 @@ function kiroDispatch(input: KiroHookInput): KiroDispatch | null {
+   tool_name?: string;
+@@ -177,6 +182,19 @@ function kiroDispatch(input: KiroHookInput): KiroDispatch | null {
      }
    }
  
@@ -736,7 +739,7 @@ index 6a8c26b..55530f3 100644
    const named = /^subagent_(.+)$/.exec(tool);
    if (tool !== "subagent" && tool !== "invoke_sub_agent" && named === null) return null;
    const namedAgent = named?.[1]?.trim() ?? "";
-@@ -310,6 +326,14 @@ const projectDirRaw =
+@@ -310,6 +328,14 @@ const projectDirRaw =
  const projectDir = isAbsolute(projectDirRaw)
    ? projectDirRaw
    : resolve(process.cwd(), projectDirRaw);
@@ -751,7 +754,41 @@ index 6a8c26b..55530f3 100644
  // Kiro names the chat in the hook's environment (KIRO_SESSION_ID) and the
  // payload names the session the event belongs to. A delegation (subagent) has
  // a session of its own, so when the two differ the pair is the fact the engine
-@@ -1183,6 +1207,15 @@ if (target === "review-freeze") {
+@@ -664,20 +690,23 @@ if (target === "verb-intercept") {
+     // typed switch (`/aidlc --guard-policy off`) is read as typed. Its lines
+     // (what the switch did) lead whatever this seam writes: plain stdout is
+     // Kiro's only context channel here.
+-    // Who sent the turn (kiroTurnOrigin): a message Kiro's own chat record
+-    // marks as its own, or Kiro's sub-agent synthesis sentence, is the host's
+-    // (a session other than the chat's decides nothing by itself), and the core hook records it as HOST_TURN with nothing of the
+-    // person's on it. Anything unknown is the person's.
++    // Crew supplies structural provenance on its dashboard prompt hook.
++    // An older Crew payload without that field carries no human authority.
++    // Standalone Kiro retains its own record/template handling.
+     const recorded = runCore("aidlc-record-human-turn.ts", {
+       hook_event_name: "UserPromptSubmit",
+       ...(kiro.session_id ? { session_id: kiro.session_id } : {}),
+       prompt: invocation.typed,
+-      origin: kiroTurnOrigin({
+-        sessionId: kiro.session_id,
+-        chatSessionId: process.env.KIRO_SESSION_ID,
+-        prompt: invocation.typed,
+-        templates: KIRO_CLI_HOST_TEMPLATES,
+-      }),
++      origin: kiro.session_key?.startsWith("dashboard:")
++        ? kiro.crew_prompt_origin === "human"
++          ? { kind: "person", source: "typed" }
++          : { kind: "host", reason: "crew dashboard prompt", source: "record" }
++        : kiroTurnOrigin({
++          sessionId: kiro.session_id,
++          chatSessionId: process.env.KIRO_SESSION_ID,
++          prompt: invocation.typed,
++          templates: KIRO_CLI_HOST_TEMPLATES,
++        }),
+       // This seam runs a command the person typed and hands its output over below.
+       relays_terminal_output: true,
+     });
+@@ -1183,6 +1212,15 @@ if (target === "review-freeze") {
    return 0;
  }
  
@@ -767,7 +804,7 @@ index 6a8c26b..55530f3 100644
  // --- deliver-stage-rules: exact conductor-to-worker steering ---------------------
  //
  // Kiro exposes subagent arguments to preToolUse hooks but does not support
-@@ -1198,6 +1231,14 @@ if (target === "review-freeze") {
+@@ -1198,6 +1236,14 @@ if (target === "review-freeze") {
  if (target === "deliver-stage-rules") {
    const dispatch = kiroDispatch(kiro);
    if (dispatch === null) return 0;
@@ -782,7 +819,7 @@ index 6a8c26b..55530f3 100644
    // The shared hook's self-gate, first: a conversation that has not joined the
    // selected workflow gets none of its rules, so its preload is not held either.
    const dispatchWorkflow = enterHookWorkflow(projectDir, kiro.session_id);
-@@ -1238,6 +1279,8 @@ if (target === "deliver-stage-rules") {
+@@ -1238,6 +1284,8 @@ if (target === "deliver-stage-rules") {
      env: {
        ...projectEnv,
        AIDLC_DISPATCH_RULES_PRELOAD_FALLBACK: "1",
@@ -791,7 +828,7 @@ index 6a8c26b..55530f3 100644
      },
    });
    if (r.exitCode === 2) {
-@@ -1374,6 +1417,8 @@ function buildForward(): Forward {
+@@ -1374,6 +1422,8 @@ function buildForward(): Forward {
      }
  
      case "log-subagent": {
@@ -800,6 +837,16 @@ index 6a8c26b..55530f3 100644
        const dispatch = kiroDispatch(kiro);
        if (dispatch === null) return null;
        const roles = [...new Set(dispatch.agents)].join(",");
+@@ -1468,6 +1518,9 @@ function runCore(hookFile: string, input: Record<string, unknown>): { stdout: st
+ // sentences make a steer the host's turn. What the core hook prints stays
+ // here: Kiro reads this hook's stdout.
+ function recordMessagesTypedWhileWorking(command: string): void {
++  // KAS's steer transcript labels synthetic input as user too. A dashboard
++  // gate reply must come through Crew's admitted prompt hook instead.
++  if (kiro.session_key?.startsWith("dashboard:")) return;
+   const session = validSessionId(kiro.session_id?.trim());
+   if (!session || !AIDLC_COMMAND.test(command)) return;
+   try {
 diff --git a/payload/aidlc-kiro/.kiro/hooks/aidlc-log-subagent.ts b/payload/aidlc-kiro/.kiro/hooks/aidlc-log-subagent.ts
 index c468efb..67adc80 100644
 --- a/payload/aidlc-kiro/.kiro/hooks/aidlc-log-subagent.ts
@@ -1066,7 +1113,7 @@ index 7936252..96f9f9d 100644
            ? null
            : recordedReviewFileDigest(finished.block, readFrom.draftRelativeToRecord);
 diff --git a/payload/manifest.json b/payload/manifest.json
-index 8fe8a5e..1f9e1b7 100644
+index 8fe8a5e..72ceef3 100644
 --- a/payload/manifest.json
 +++ b/payload/manifest.json
 @@ -13,8 +13,8 @@
@@ -1075,7 +1122,7 @@ index 8fe8a5e..1f9e1b7 100644
    "stageCount": 33,
 -  "payloadDigest": "4c344a98e1ae1804d010a0b8739ce6b031b765bd60ff47f129a8b676ee69b266",
 -  "fileCount": 373,
-+  "payloadDigest": "44a2d715f457b6a29df32dec03922bfb4b566bfafd8a2f02724a136647ea6f36",
++  "payloadDigest": "cac49bff3247b60f2da13be0099a7bdd3d14c0217667e34aebc8b7fc5c18bc48",
 +  "fileCount": 376,
    "mergeTargets": {
      ".kiro/settings/cli.json": {
@@ -1133,8 +1180,8 @@ index 8fe8a5e..1f9e1b7 100644
        "path": ".kiro/hooks/aidlc-kiro-adapter.ts",
 -      "sha256": "6f4e21da9391fdb97c9a97e266e42a37173073a43c5a742afb8183b8f39070b9",
 -      "size": 69128,
-+      "sha256": "45c6f34cb13329e8fc7a4eb8a30e709cdecef454f8d9d9be63cd203e466679a8",
-+      "size": 71320,
++      "sha256": "8ca38cf371db541ccf995a252c74f053172ee7074571e443e00df876535b0d98",
++      "size": 71689,
        "ownership": "framework"
      },
      {
@@ -1894,6 +1941,44 @@ index 0000000..7b7e2f9
 +    scope_module.publish_scope(data_dir, snapshot, binding, slot, parent_acp)
 +    assert not list((data_dir / "crew-reviewer").glob("*.json"))
 +    assert not output.exists()
+diff --git a/tests/test_payload_host_notice.py b/tests/test_payload_host_notice.py
+index 7b3b5ae..8ad48a6 100644
+--- a/tests/test_payload_host_notice.py
++++ b/tests/test_payload_host_notice.py
+@@ -130,3 +130,33 @@ def test_anything_beside_the_notice_stays_the_persons(repo, text):
+     assert rows(repo, "HOST_TURN") == []
+     [turn] = rows(repo, "HUMAN_TURN")
+     assert turn["Origin"] == "person"
++
++
++def test_dashboard_completion_and_unknown_origin_cannot_answer_a_gate(repo):
++    bun(repo, ".kiro/tools/aidlc.ts", "engine", "log", "decision", "--stage", STAGE,
++        "--decision", "Q9: Which wins?", "--options", "|A. Scripts|B. Mark")
++
++    def send(**provenance):
++        payload = {"hook_event_name": "userPromptSubmit", "cwd": str(repo),
++                   "session_id": SESSION, "session_key": "dashboard:fixture",
++                   "prompt": framed("A. Scripts"), **provenance}
++        bun(repo, ".kiro/tools/aidlc.ts", "engine", "adapter", "kiro", "verb-intercept",
++            stdin=json.dumps(payload))
++
++    send(crew_prompt_origin="host", _meta={"crew_prompt_origin": "human"})
++    send()
++    assert rows(repo, "HUMAN_TURN") == []
++    assert len(rows(repo, "HOST_TURN")) == 2
++    refused = subprocess.run(
++        [BUN, ".kiro/tools/aidlc.ts", "engine", "log", "answer", "--stage", STAGE,
++         "--details", "Q9: A. Scripts"],
++        cwd=repo, env=_env(), text=True, capture_output=True, timeout=120,
++    )
++    assert refused.returncode != 0, refused.stdout
++    assert rows(repo, "QUESTION_ANSWERED") == []
++
++    send(crew_prompt_origin="human")
++    [turn] = rows(repo, "HUMAN_TURN")
++    bun(repo, ".kiro/tools/aidlc.ts", "engine", "log", "answer", "--stage", STAGE, "--details", "Q9: A. Scripts")
++    [receipt] = rows(repo, "QUESTION_ANSWERED")
++    assert receipt["Message Id"] == turn["Message Id"]
 diff --git a/tests/test_sessions.py b/tests/test_sessions.py
 index e525d00..800ae14 100644
 --- a/tests/test_sessions.py

@@ -175,3 +175,197 @@ diff -ruN a/test/test_dashboard_chat_tool_calls.py b/test/test_dashboard_chat_to
 +        await run_chat(state, slot, "hello")
 +        post = [kw for event, kw in fired if event == "PostToolUse"]
 +        assert [kw["tool_input"] for kw in post] == [None, None]
+diff --git a/src/kiro_crew/dashboard/chat_turn/turn_dispatch_gates.py b/src/kiro_crew/dashboard/chat_turn/turn_dispatch_gates.py
+index e2b6c76..fbde622 100644
+--- a/src/kiro_crew/dashboard/chat_turn/turn_dispatch_gates.py
++++ b/src/kiro_crew/dashboard/chat_turn/turn_dispatch_gates.py
+@@ -333,7 +333,20 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
+     else:
+         spawn_injected = []
+
+-    injected = await _fire(turn, HOOK_EVENT_USER_PROMPT_SUBMIT, message) if _sends_prompt else []
++    # Use admitted turn provenance, never words or caller metadata. A cron can
++    # carry the user-origin directive, so the structural actor also has to agree.
++    origin = "human" if (
++        turn._directive_user_origin is True
++        and turn._crew_log_actor == "user"
++        and not turn._card_origin
++        and not turn._turn_provenance_restored
++        and not turn._synthetic_recovery_turn
++        and not turn._replay
++    ) else "host"
++    injected = (
++        await _fire(turn, HOOK_EVENT_USER_PROMPT_SUBMIT, message, prompt_origin=origin)
++        if _sends_prompt else []
++    )
+     all_injected = spawn_injected + injected
+     if all_injected:
+         hook_ctx = "\n\n".join(all_injected)
+diff --git a/src/kiro_crew/dashboard/chat_turn/turn_spec_hooks.py b/src/kiro_crew/dashboard/chat_turn/turn_spec_hooks.py
+index 57c7340..5f64678 100644
+--- a/src/kiro_crew/dashboard/chat_turn/turn_spec_hooks.py
++++ b/src/kiro_crew/dashboard/chat_turn/turn_spec_hooks.py
+@@ -1002,6 +1002,7 @@ async def _fire(
+     tool_id: str | None = None,
+     tool_identity: str = "",
+     mcp_server: str = "",
++    prompt_origin: str | None = None,
+ ) -> list[str]:
+     """Fire script hooks. Returns stdout texts from exit-0 hooks (for context injection).
+
+@@ -1064,6 +1065,7 @@ async def _fire(
+             tool_match_names=_match_names,
+             acp_session_id=_acp_sid if isinstance(_acp_sid, str) and _acp_sid else None,
+             session_model=_model,
++            prompt_origin=prompt_origin,
+         )
+         for r in results:
+             # Anchoring rule for the bounded hook excerpts below: text the
+diff --git a/src/kiro_crew/hook_runtime/script_hooks.py b/src/kiro_crew/hook_runtime/script_hooks.py
+index 3eb7ebc..ec38668 100644
+--- a/src/kiro_crew/hook_runtime/script_hooks.py
++++ b/src/kiro_crew/hook_runtime/script_hooks.py
+@@ -914,6 +914,7 @@ class ScriptHookStore:
+         tool_match_names: Sequence[str] | None = None,
+         acp_session_id: str | None = None,
+         session_model: str | None = None,
++        prompt_origin: str | None = None,
+     ) -> list[ScriptHookResult]:
+         """Fire all enabled hooks matching the given event. Returns results.
+
+@@ -973,8 +974,11 @@ class ScriptHookStore:
+         results = []
+         # Build base hook event (Kiro CLI format)
+         hook_event: dict = {"hook_event_name": event, "cwd": os.getcwd()}
+-        if event == HOOK_EVENT_USER_PROMPT_SUBMIT and context:
+-            hook_event["prompt"] = context
++        if event == HOOK_EVENT_USER_PROMPT_SUBMIT:
++            if context:
++                hook_event["prompt"] = context
++            if prompt_origin is not None:
++                hook_event["crew_prompt_origin"] = prompt_origin
+         elif event == HOOK_EVENT_STOP:
+             # Echo the final assistant segment to stdin so a hook keying on the
+             # tail — e.g. the harness [OPTIONS:] line, past the env var's cap —
+diff --git a/src/kiro_crew/subagent_manager/run_turn.py b/src/kiro_crew/subagent_manager/run_turn.py
+index 2e33590..41db972 100644
+--- a/src/kiro_crew/subagent_manager/run_turn.py
++++ b/src/kiro_crew/subagent_manager/run_turn.py
+@@ -226,6 +226,7 @@ async def _run_inner_impl(
+     # Admission captured both memory identity and this invocation's persona
+     # before any asynchronous work. A continuation's explicit override is
+     # effective only for this turn; its next continuation keeps its lineage.
++    import json
+     from dataclasses import replace
+
+     execution = info.execution_context
+@@ -557,6 +558,7 @@ async def _run_inner_impl(
+     # when EVENT_TOOL_RESULT arrives (which only carries tool_call_id and output).
+     # Mirrors the chat turn's ``turn._pending_tools`` (dashboard/chat_turn).
+     _pending_tools: dict[str, str] = {}
++    _pending_tool_inputs: dict[str, str] = {}
+     # tool_call_id -> the tool id the call's PostToolUse spec hooks match on.
+     from kiro_crew.agent_sdk.drivers.acp_vocab import EVENT_TOOL_CALL_UPDATE
+     from kiro_crew.agent_sdk.spec_hooks import PostToolIdentity, post_tool_identity
+@@ -1178,6 +1180,8 @@ async def _run_inner_impl(
+             # The id the request names the tool by is what the call's
+             # PostToolUse spec hooks match on.
+             if event.tool_call_id:
++                if event.tool_input:
++                    _pending_tool_inputs[event.tool_call_id] = event.tool_input
+                 _named = post_tool_identity(
+                     client,
+                     event,
+@@ -1377,6 +1381,8 @@ async def _run_inner_impl(
+                 _raw = _raw[9:]
+             if event.tool_call_id:
+                 _pending_tools[event.tool_call_id] = _raw
++                if event.tool_input:
++                    _pending_tool_inputs[event.tool_call_id] = event.tool_input
+                 _named = post_tool_identity(
+                     client, event, is_shell=bool(getattr(event, "is_shell", False))
+                 )
+@@ -1397,6 +1403,8 @@ async def _run_inner_impl(
+                     agent_role=info.agent or None,
+                 )
+         elif event.kind == EVENT_TOOL_CALL_UPDATE:
++            if event.tool_input and event.tool_call_id in _pending_tools:
++                _pending_tool_inputs[event.tool_call_id] = event.tool_input
+             await _card_titles.refine(self._manager, info, event)
+         elif event.kind == EVENT_TOOL_RESULT:
+             # A FINAL result means the tool is done: drop the attribution
+@@ -1417,12 +1425,17 @@ async def _run_inner_impl(
+                 try:
+                     _tool_name = _pending_tools.pop(event.tool_call_id, "")
+                     _named = _pending_tool_ids.pop(event.tool_call_id, None)
++                    try:
++                        stated = json.loads(_pending_tool_inputs.pop(event.tool_call_id, "") or "null")
++                    except (TypeError, ValueError):
++                        stated = None
+                     _out = _redact((event.tool_output or "")[:2000])
+                     # The child's own ACP session id, for its spec hooks only.
+                     _sid = getattr(client, "session_id", "") if _spec.hooks else ""
+                     await self._manager.hook_store.fire(
+                         HOOK_EVENT_POST_TOOL_USE,
+                         tool_name=_tool_name,
++                        tool_input=stated if isinstance(stated, dict) else None,
+                         tool_response={"output": _out},
+                         # This child's own key, for per-session attribution;
+                         # parent_session_key below names who spawned it.
+diff --git a/test/test_crew_fired_spec_hooks.py b/test/test_crew_fired_spec_hooks.py
+index b7dd891..202e25b 100644
+--- a/test/test_crew_fired_spec_hooks.py
++++ b/test/test_crew_fired_spec_hooks.py
+@@ -1159,3 +1159,31 @@ def test_the_unread_steering_notice_redacts_an_entry_before_cutting_it(agents_di
+     _prepare(_client(ACP_BACKEND_OPENCODE), "a1", is_new=True)
+     (row,) = [t for t in notices if _UNREAD_STEERING in t]
+     assert secret not in row
++
++
++@pytest.mark.parametrize("origin", ["human", "host"])
++def test_dashboard_prompt_origin_reaches_agent_spec_stdin(origin, tmp_path, monkeypatch, agents_dir):
++    from kiro_crew.dashboard.chat_turn import turn_spec_hooks
++
++    seen = []
++
++    async def fake_run(hook, context="", hook_event=None, **kw):
++        seen.append(hook_event)
++        return ScriptHookResult(hook_id=hook.id, hook_name=hook.name, event=hook.event)
++
++    monkeypatch.setattr(hooks_mod, "run_script_hook", fake_run)
++    _write_spec(agents_dir, "a1", hooks={"userPromptSubmit": [{"command": "c"}]})
++    hooks, _, _ = _prepare(_client(ACP_BACKEND_KAS, str(tmp_path)), "a1")
++    turn = SimpleNamespace(
++        session_key="dashboard:fixture", slot=SimpleNamespace(key="fixture"),
++        state=SimpleNamespace(_hook_store=ScriptHookStore(tmp_path)),
++        client=SimpleNamespace(session_id="sess_example"), _spec_hooks=hooks,
++        _spec_hooks_unreadable=False, _spec_hooks_cwd=str(tmp_path),
++    )
++    asyncio.run(turn_spec_hooks._fire(
++        turn, HOOK_EVENT_USER_PROMPT_SUBMIT, "A. Scripts", prompt_origin=origin,
++    ))
++    [event] = seen
++    assert event["hook_event_name"] == "userPromptSubmit"
++    assert event["crew_prompt_origin"] == origin
++    assert event["session_key"] == turn.session_key
+diff --git a/test/test_subagent_run_loop.py b/test/test_subagent_run_loop.py
+index 5b442f3..8e4845e 100644
+--- a/test/test_subagent_run_loop.py
++++ b/test/test_subagent_run_loop.py
+@@ -39,7 +39,7 @@ class TestSubagentPostToolUseHook:
+
+     @pytest.mark.asyncio
+     async def test_post_tool_use_fires_on_tool_result(self) -> None:
+-        """PostToolUse hook is called with tool_name + tool_response after EVENT_TOOL_RESULT."""
++        """PostToolUse hook is called with tool_name, tool_input and tool_response after EVENT_TOOL_RESULT."""
+         from kiro_crew.providers.base import (
+             EVENT_TOOL_CALL,
+             EVENT_TOOL_RESULT,
+@@ -104,6 +104,7 @@ class TestSubagentPostToolUseHook:
+             f"PostToolUse should receive cached tool_name with 'Running: ' "
+             f"stripped, got {kwargs['tool_name']!r}"
+         )
++        assert kwargs["tool_input"] == {"path": "/tmp/x"}
+         assert kwargs["tool_response"] == {"output": "hello world"}
+         # The child's own key, for per-session attribution, beside the
+         # parent's key that marks the event as a subagent's.

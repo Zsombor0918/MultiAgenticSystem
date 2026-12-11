@@ -2,7 +2,7 @@
 
 A reusable, TARS-inspired AI development system built by assembling existing Kiro Crew capabilities and compatible skills, agent profiles, routing policies, and monitoring components. It should work across software projects, including KovacsTrader.
 
-**Status (2026-12-11):** Crew 0.13.0 and Studio 2.0.1 run the domain-design reviewer through Crew `spawn_run`. The Todo pilot returned a review and reached a human approval gate. Jev classified the task, but the selected and served reviewer model were not verified in that run. Crew's completion was incorrectly recorded as a `HUMAN_TURN`. The pinned patches, setup, rollback, and verification limits are in [the integration record](integrations/aidlc-crew/README.md). Historical plans and research retain their original dates.
+**Status (2026-12-11):** The Todo pilot returned a Crew reviewer result and reached its domain-design approval gate. The selected and served reviewer model remained unverified. The next local patch set passes offline regression checks for dashboard message origin and child tool receipts. Automatic specialist dispatch and the end-to-end live trial remain pending. See the [integration record](integrations/aidlc-crew/README.md) and [trial brief](docs/NEXT_STEP.md).
 
 **Kiro Crew is our chosen foundation.** Reuse native features first, then existing Crew apps/extensions, then compatible external components, and add custom code only for uncovered gaps. AI-DLC Studio is the first extension being trialled; native Spec Builder/Code Review Sage and portable specialist libraries remain alternatives for demonstrated gaps.
 
@@ -22,7 +22,7 @@ The research guides the initial choices, but we can try alternatives or write a 
 
 ## Plan and research
 
-- [Native Decisions for AI-DLC specialists](docs/NATIVE_DECISIONS_INTEGRATION.md) and [reviewer implementation plan](docs/NATIVE_DECISIONS_IMPLEMENTATION_PLAN.md) — proposed shared Crew delegation, starting with an independent design reviewer.
+- [Native Decisions for AI-DLC specialists](docs/NATIVE_DECISIONS_INTEGRATION.md) and [specialist delegation plan](docs/NATIVE_DECISIONS_IMPLEMENTATION_PLAN.md) — reviewer baseline and the remaining work for shared delegation.
 - [Crew extension research and reuse plan](docs/research/CREW_EXTENSIONS_2026-11-16.md) — current recommendation: native features, actual Crew apps, adaptable libraries, and remaining custom gaps.
 - [Broader system/library comparison](docs/research/COMPLETE_SYSTEMS_2026-11-16.md) — BMAD, AI-DLC, metaswarm, AgentSys, GSD, and others as possible sources for Crew extensions.
 - [Next step and copyable execution prompt](docs/NEXT_STEP.md) — bounded AI-DLC Studio integration trial, with stop-on-first-failure instructions.

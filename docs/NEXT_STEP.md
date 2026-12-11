@@ -1,6 +1,39 @@
 # Next run: integrate the existing AI-DLC Studio Crew extension
 
-**Current status, 2026-12-11:** the Todo domain-design reviewer used Crew `spawn_run`, returned its review and reached a human approval gate. The reviewer's served model remains unverified and its completion was incorrectly recorded as `HUMAN_TURN`. The next proposed work is to correct origin attribution, generalize the existing reviewer binding and extend normal specialist dispatch, preserving AI-DLC gates. One bounded multi-specialist live trial follows offline verification and explicit authorization. Wave/swarm, effort selection and cross-backend routing are deferred. See [the pinned baseline and limitations](../integrations/aidlc-crew/README.md). The original bounded trial below is historical; its stop-on-first-mandatory-failure rule remains applicable to the next live trial.
+## Current status and permission check
+
+**2026-12-11.** The offline patch set fixes the dashboard's incorrect `HUMAN_TURN` and supplies the tool input the Crew child's PostToolUse hook was missing. The existing Todo reviewer still uses the checked baseline. Shared specialist dispatch is pending at the permission preflight, and the active Crew and Studio installations retain their previous patches. [Patch setup and offline results](../integrations/aidlc-crew/README.md)
+
+Crew checks two separate permissions:
+
+| Check | Result in the pinned 0.13.0 source |
+| --- | --- |
+| Admit the managed MCP call | Adding `@kirocrew-core/spawn_run` to the project profile's `allowedTools` did not survive the real KAS projection. The dashboard's permanent grant UI also returned `crew_owned`. The owner config field `hooks.auto_approve_tool_identities` did grant the verified exact identity in an isolated gate probe. A sibling tool and an unverified identity stayed outside the grant. Crew still runs PreToolUse before approving a declarative gate grant. |
+| Start the admitted worker | The admission gate separately checks the caller's approval mode, parent Trust and `hooks.auto_approve_subagent_spawn`. The latter applies to the whole gateway. Parent Trust also reaches child tool calls. The exact MCP reference in the first check is not carried as authority into this second check. A per-intent spawn-only exemption was not found in the pinned code. |
+
+[Project spec projection](https://github.com/kirodotdev/KiroCrew/blob/v0.13.0/src/kiro_crew/acp/harness/kas.py#L272) · [Permanent grant UI](https://github.com/kirodotdev/KiroCrew/blob/v0.13.0/src/kiro_crew/dashboard/always_allow_tool.py#L115) · [MCP gate and hook](https://github.com/kirodotdev/KiroCrew/blob/v0.13.0/src/kiro_crew/dashboard/chat_turn/tool_approval.py#L975) · [Spawn admission](https://github.com/kirodotdev/KiroCrew/blob/v0.13.0/src/kiro_crew/subagent_manager/admission/gate.py#L1734)
+
+To qualify the automatic path, use the native exact tool grant with native spawn approval in a data home dedicated to the trial, with the single gateway launched through **Kiro Crew: Start**. The candidate settings are `hooks.auto_approve_tool_identities = ["@kirocrew-core/spawn_run"]` and `hooks.auto_approve_subagent_spawn = true`. Keep `hooks.auto_approve_subagent_tools` off, and keep AI-DLC's PreToolUse, human presence, plan approval, verdict and project scope checks. Check both grant levels against the mock gateway before the live run. In the shared data home the second setting would apply to unrelated worker starts too. The launcher currently fixes the data home to the shared local directory. Selecting a dedicated home through the same VS Code task is still pending. The separate offline tool gate and native start queue tests passed. The combined AI-DLC launch through that configuration is still unverified.
+
+The next implementation step is the existing reviewer reservation and completion transport for ordinary workflow requests. Check worker binding and effective shell/write permissions first. KAS keeps the project specialist's `tools` but drops its `toolsSettings` and resource preload. For the developer, enforce the existing Plan Approval and Testing Contract, measure the rendered brief against the 5000 character Crew limit, and use the actual approved artefact if a short brief is needed. Match the return to the same parent slot, run and stage/Unit or review request before advancing the pipeline or recording a verdict. The fixed worker PostToolUse carries the path needed for the existing file audit.
+
+## Short live trial after the preflight
+
+The existing Todo intent has its active canonical dashboard binding and can resume its open domain-design gate. Its audit already holds a completed reviewer run and its reverse-engineering stage is complete. Resuming would mix evidence from the historical and new integrations. Preserve the intent and use a separate copy of the [two-file calculator fixture](../demo/README.md) as the Studio target.
+
+Paste the task into the normal Studio workflow after the offline prerequisites pass and we agree to start the live run:
+
+> Fix `add` in `calculator.py` so non-integer operands, including booleans, raise `TypeError`. Keep integer addition unchanged, including negative numbers and zero. Add focused `unittest` coverage. Use the smallest normal AI-DLC workflow with a human plan approval before coding and an independent review of the implementation. No dependencies or deployment.
+
+A temporary offline AI-DLC intent accepted `bugfix` with strict guards, plan approval on and the deployment stages skipped. It planned reverse-engineering, requirements analysis, code generation and build-and-test after the automatic initialization. Keep collaborators off unless the workflow needs one. Code Generation's own reviewer covers the finished work after Step 5. Confirm the normal Studio preview includes the plan gate and independent review before approving the run.
+
+1. Launch the normal workflow in Studio. Let AI-DLC carry out its planned worker dispatches. At Plan Approval, confirm the concrete plan from the dashboard when it is waiting for input. Before that reply the fixture source tree must remain unchanged.
+2. Follow the normal workflow through the approved implementation, `python3 -m unittest discover`, an independent reviewer and the final handoff.
+3. For each delegated worker record the `spawn_run` receipt, AI-DLC role, Crew run ID, Jev tier and requested ID, KAS served ID, usage source and credits, and the returned completion and its workflow effect. For the reviewer keep the matching request ID and recorded verdict. Check that the actual plan approval belongs to the human reply and that the run did not pause for separate worker-start approval. Missing served model or usage stays unknown. Stop on the first mandatory failure and preserve the evidence.
+
+## Historical first extension trial
+
+The remainder dates from November 16. The stop rule still applies to the live run above.
 
 Prepared: 2026-11-16. Status: **sections A/B are partially completed; live section C is NOT RUN**. Studio is installed/recorded enabled, Bun is local, payload checks and selected offline tests pass. Read [STEP_1_RESULTS](STEP_1_RESULTS.md) before resuming; do not reinstall or repeat passed checks without a changed input or concern.
 

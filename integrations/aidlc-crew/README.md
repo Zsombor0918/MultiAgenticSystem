@@ -41,7 +41,7 @@ python -m pytest -q tests/test_payload_crew_reviewer_flow.py tests/test_payload_
 python3 -m unittest -v tests/test_startup.py
 ```
 
-Compare the six installed Crew runtime files with the patched source and check Studio's payload against its manifest. Two target-project paths are merge targets and may legitimately differ from the bundle. Test in a temporary data home and project so that existing workflow state is not changed.
+Compare the ten installed Crew runtime files with the patched source and check Studio's payload against its manifest. Two target-project paths are merge targets and may legitimately differ from the bundle. Test in a temporary data home and project so that existing workflow state is not changed.
 
 ## Rollback
 
@@ -50,3 +50,9 @@ Stop the gateway and preserve the current data home, Studio app data, target rep
 ## Evidence and limits
 
 On 2026-12-11 the consolidated Studio patch applied to a clean export of the pinned commit. Its 18 changed files matched the installed Studio files byte for byte. The patched app manifest matched all 376 bundled entries. Crew's two patches applied cleanly to the official 0.13.0 source and the patched runtime files matched the active installation. The isolated Studio regression suites recorded 275 passed and 1 skipped. The Crew routing and PostToolUse suites passed 97 tests using Crew's pinned pytest dependencies, with 46 warnings including AsyncMock warnings. The first run with a newer pytest-asyncio failed in the upstream fixture setup. Five launcher tests passed. The patched Crew source was installed into a temporary venv and all six patched files matched the active environment. The Studio app installed into an isolated data home. Enabling was refused by the expected third-party app policy until owner trust is granted. The earlier live Todo reviewer reached an approval gate, with one erroneous HUMAN_TURN and an unverified actually served model. See [the pilot record](LIVE_REVIEWER_FIXES.md). Clean installation, app registration, saved MCP consent and restart on a fresh data home are not yet verified end to end.
+
+### Offline prerequisites for shared delegation
+
+The same Crew hook patch now carries dashboard prompt origin into the Studio hook and forwards child tool arguments on PostToolUse. Studio records a machine or unknown dashboard prompt as `HOST_TURN`. Genuine dashboard gate replies go through the admitted prompt hook. Transcript-only KAS steers carry no trusted origin, so send gate replies when the conversation is waiting for input. Standalone Kiro keeps its existing steer handling. Install the two updated Crew and Studio sides together at the recorded versions.
+
+On a fresh patch application, 297 targeted Crew tests passed, including the native start queue and the child PostToolUse regression. The latter reproduced the missing input before the fix. Studio passed 180 tests covering prompt origin, human replies, reviewer dispatch/completion, session binding and the payload manifest, with one upstream skip. Crew emitted fixture AsyncMock and deprecation warnings. Fresh pinned source exports accepted the patches and matched the tested changed files byte for byte. The active runtime continues to use the previous reviewer baseline. See [the next trial and permission findings](../../docs/NEXT_STEP.md).
