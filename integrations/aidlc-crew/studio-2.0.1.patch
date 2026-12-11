@@ -911,10 +911,10 @@ index 0000000..e206edf
 +}
 diff --git a/payload/aidlc-kiro/.kiro/hooks/aidlc-crew-reviewer-scope.ts b/payload/aidlc-kiro/.kiro/hooks/aidlc-crew-reviewer-scope.ts
 new file mode 100644
-index 0000000..b7715a9
+index 0000000..f136ca3
 --- /dev/null
 +++ b/payload/aidlc-kiro/.kiro/hooks/aidlc-crew-reviewer-scope.ts
-@@ -0,0 +1,154 @@
+@@ -0,0 +1,166 @@
 +// The Studio pilot's blocking Crew PreToolUse hook. The saved hook matcher
 +// supplies the operation, since the stored hook's tool_name is a display title.
 +import { createHash } from "node:crypto";
@@ -922,6 +922,7 @@ index 0000000..b7715a9
 +import { isAbsolute, join, relative, resolve } from "node:path";
 +import {
 +  auditBlockField,
++  codekbStageRepos,
 +  enterHookWorkflow,
 +  isTrustedBindingSource,
 +  noteHelperSession,
@@ -1025,10 +1026,21 @@ index 0000000..b7715a9
 +        throw new Error("Crew specialist requires a project file target");
 +      }
 +      const target = relative(scope.repo, resolve(scope.repo, path));
-+      if (!target || target.startsWith("..") || isAbsolute(target) || target.split("/").some(part => part.startsWith("."))) {
++      const record = recordDir(scope.repo, scope.intent, scope.space);
++      const stageBase = record && relative(scope.repo, record);
++      const permittedStageFiles = new Set([
++        "business-overview.md", "architecture.md", "code-structure.md",
++        "api-documentation.md", "component-inventory.md", "technology-stack.md",
++        "dependencies.md", "code-quality-assessment.md", "reverse-engineering-timestamp.md",
++      ]);
++      const validStageTarget = currentStage === "reverse-engineering" && run.agent === "aidlc-developer-agent" &&
++        stageBase && codekbStageRepos(scope.repo).some(repo =>
++          [...permittedStageFiles].some(file =>
++            target === join(stageBase, ".aidlc-engine", `codekb-stage-${repo}`, file)));
++      if (!target || target.startsWith("..") || isAbsolute(target) ||
++          (!validStageTarget && target.split("/").some(part => part.startsWith(".")))) {
 +        throw new Error("Crew specialists may write regular project paths only");
 +      }
-+      const record = recordDir(scope.repo, scope.intent, scope.space);
 +      const space = `aidlc/spaces/${scope.space}/`;
 +      const inRecord = record && target.startsWith(relative(scope.repo, record) + "/");
 +      const codekb = currentStage === "reverse-engineering" && target.startsWith(space + "codekb/");
@@ -1577,7 +1589,7 @@ index b7c39da..d042e70 100644
        }
        case "reply":
 diff --git a/payload/manifest.json b/payload/manifest.json
-index 8fe8a5e..732661a 100644
+index 8fe8a5e..3e117dd 100644
 --- a/payload/manifest.json
 +++ b/payload/manifest.json
 @@ -13,8 +13,8 @@
@@ -1586,7 +1598,7 @@ index 8fe8a5e..732661a 100644
    "stageCount": 33,
 -  "payloadDigest": "4c344a98e1ae1804d010a0b8739ce6b031b765bd60ff47f129a8b676ee69b266",
 -  "fileCount": 373,
-+  "payloadDigest": "97666b408a135354bb04154e4bfbf7da8f3c44b4b79eb7d971e28d816e87e4a3",
++  "payloadDigest": "aadb1f6a04aa7c3a247d8c47cbb5ef279b286352df8d5f8d04a3c239a6b65ce0",
 +  "fileCount": 376,
    "mergeTargets": {
      ".kiro/settings/cli.json": {
@@ -1735,8 +1747,8 @@ index 8fe8a5e..732661a 100644
 +    },
 +    {
 +      "path": ".kiro/hooks/aidlc-crew-reviewer-scope.ts",
-+      "sha256": "0ba267d87856895bd88d06beedfe98aa31b863bf9181e2dd62b0146ab5bf86ca",
-+      "size": 7529,
++      "sha256": "85cae39f44b14776b612ab5a47f31bf065f9dd0ab9f836dd6692f923b1999b59",
++      "size": 8260,
 +      "ownership": "framework"
 +    },
      {
@@ -2360,10 +2372,10 @@ index 0000000..458190f
 +    crew(r, event("preToolUse", tool_input={**call, "agent": "aidlc-architect-agent", "task": "Synthesize the scan"}))
 diff --git a/tests/test_payload_crew_reviewer_preflight.py b/tests/test_payload_crew_reviewer_preflight.py
 new file mode 100644
-index 0000000..8f5e2fd
+index 0000000..0c05f8c
 --- /dev/null
 +++ b/tests/test_payload_crew_reviewer_preflight.py
-@@ -0,0 +1,250 @@
+@@ -0,0 +1,311 @@
 +"""Offline check of the child identity and write scope in Crew reviewer hooks."""
 +
 +import asyncio
@@ -2614,6 +2626,67 @@ index 0000000..8f5e2fd
 +    [scope_path] = (data_dir / "crew-reviewer").glob("*.json")
 +    assert "requestId" not in json.loads(scope_path.read_text())
 +    assert not output.exists()
++
++
++def test_developer_may_write_only_current_reverse_engineering_staging_files(repo, tmp_path):
++    import hashlib
++
++    from test_payload_engine_questions import hook
++
++    parent_record = record(repo)
++    state = parent_record / "aidlc-state.md"
++    text = state.read_text()
++    import re
++    text = re.sub(r"(?m)^- \*\*Current Stage\*\*: .*$", "- **Current Stage**: reverse-engineering", text)
++    state.write_text(text)
++    task = "Scan the current project"
++    task_hash = hashlib.sha256(task.encode()).hexdigest()
++    audit = parent_record / "audit" / "crew-specialist-fixture.md"
++    audit.parent.mkdir(parents=True, exist_ok=True)
++    audit.write_text(audit_text(audit_block(
++        "SUBAGENT_DISPATCHED", "2026-12-11T12:00:00Z",
++        Agent_Type="aidlc-developer-agent", Dispatch="crew", Parent_ACP=SESSION,
++        Stage="reverse-engineering", Brief_SHA256=task_hash, Request_Id="work:" + "f" * 32,
++    )))
++    script = repo / "bind-specialist.ts"
++    script.write_text("""
++import { writeSessionBinding } from "./.kiro/tools/aidlc-record-core.ts";
++writeSessionBinding(process.cwd(), process.argv[2], "default", process.argv[3], "switch");
++""")
++    bun(repo, str(script), SESSION, parent_record.name)
++    parent = "dashboard:studio-test-slot"
++    home = tmp_path / "crew-home"
++    run = home / "subagents" / RUN / "state.json"
++    run.parent.mkdir(parents=True)
++    run.write_text(json.dumps(dict(id=RUN, agent="aidlc-developer-agent", parent_session=parent,
++                                   cwd=str(repo), session_id=CHILD, provider="kas", task=task)))
++    scope_dir = home / "apps" / "aidlc-studio" / "data" / "crew-reviewer"
++    scope_dir.mkdir(parents=True)
++    scope_path = scope_dir / (hashlib.sha256(parent.encode()).hexdigest() + ".json")
++    scope_path.write_text(json.dumps(dict(parent=parent, parentAcp=SESSION, repo=str(repo), space="default",
++                                          intent=parent_record.name, expiresAt=9999999999999)))
++    env = {**_env(), "KIROCREW_HOME": str(home), "KIRO_SESSION_ID": CHILD}
++    guard = repo / ".kiro/hooks/aidlc-crew-reviewer-scope.ts"
++    event = dict(subagent_id=RUN, parent_session_key=parent, agent_role="aidlc-developer-agent", cwd=str(repo))
++    stage_dir = parent_record / ".aidlc-engine" / f"codekb-stage-{repo.name}"
++    stage_dir.mkdir(parents=True)
++
++    def call(path, expected):
++        result = subprocess.run([BUN, str(guard), "write"], cwd=repo,
++                                input=json.dumps({**event, "tool_input": {"path": str(path), "text": "x"}}),
++                                env=env, text=True, capture_output=True, timeout=30)
++        assert result.returncode == expected, (path, result.stdout, result.stderr)
++
++    call(stage_dir / "architecture.md", 0)
++    call(stage_dir / "reverse-engineering-timestamp.md", 0)
++    call(stage_dir / "arbitrary.md", 2)
++    call(stage_dir.parent / "audit" / "stolen.md", 2)
++    call(stage_dir.parent / f"codekb-stage-other/architecture.md", 2)
++    call(parent_record / "aidlc-state.md", 2)
++    outside = repo / "target.md"
++    outside.write_text("unchanged")
++    (stage_dir / "architecture.md").symlink_to(outside)
++    call(stage_dir / "architecture.md", 2)
 diff --git a/tests/test_payload_host_notice.py b/tests/test_payload_host_notice.py
 index 7b3b5ae..8ad48a6 100644
 --- a/tests/test_payload_host_notice.py
