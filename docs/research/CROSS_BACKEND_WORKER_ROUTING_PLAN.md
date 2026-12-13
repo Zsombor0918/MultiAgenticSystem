@@ -2,6 +2,8 @@
 
 **Megvalósíthatósági vizsgálat és implementációs terv · MultiAgenticSystem · 2026. december 13.**
 
+**P0 eredmény, 2026. december 13.** Az elkülönítési próba megállási feltételt jelzett. [Mérési eredmény és reprodukció](../../integrations/aidlc-crew/WORKER_BACKEND_P0.md). A kapcsoló még nem telepíthető.
+
 <a id="s1"></a>
 
 ## 1. Vezetői összefoglaló

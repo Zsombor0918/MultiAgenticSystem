@@ -1,5 +1,7 @@
 # AI-DLC Studio delegation
 
+**Codex worker rollout is blocked at P0.** See the [offline isolation check and findings](WORKER_BACKEND_P0.md). The launcher and runtime patches are unchanged.
+
 The active launcher uses `.runtime/kirocrew-venv`, Kiro Crew **0.13.0**, Python 3.12 and Kiro CLI **2.37.0** in KAS V3 CLI relay mode. `kirocrew-venv-current` points to 0.14.3 and is not the launcher environment. Studio is **2.0.1** at `8b3881d4737399c3394d8d187f102a5c95d6e528`. Its payload is AI-DLC **2.11.3** at `a8721be3631e6a254cf524ea57e5932aa56b4149`, with Studio's four upstream patches. Bun is **1.4.4**. Keep the upstream license notices.
 
 ## Rebuild from pinned sources
