@@ -2,6 +2,8 @@
 
 **Megvalósíthatósági vizsgálat és implementációs terv · MultiAgenticSystem · 2026. december 13.**
 
+**Frissítés, 2026. december 23.** A [megvalósítás és az átvételi próba](../../integrations/aidlc-crew/WORKER_BACKEND.md) az irányadó. A teljes fájlrendszer-elkülönítés kikerült az átvétel feltételei közül. Az alábbi december 13-i feljegyzés az akkori döntést és méréseket őrzi.
+
 **P0 eredmény, 2026. december 13.** Az elkülönítési próba megállási feltételt jelzett. [Mérési eredmény és reprodukció](../../integrations/aidlc-crew/WORKER_BACKEND_P0.md). A kapcsoló még nem telepíthető.
 
 <a id="s1"></a>

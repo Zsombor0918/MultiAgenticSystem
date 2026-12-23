@@ -1,0 +1,546 @@
+diff --git a/backend/studio/crew_reviewer.py b/backend/studio/crew_reviewer.py
+index 4efdbc7..ad21523 100644
+--- a/backend/studio/crew_reviewer.py
++++ b/backend/studio/crew_reviewer.py
+@@ -156,13 +156,32 @@ def _publish_run(data_dir: Path, snap: IntentSnapshot, slot: SlotView, parent_ac
+             return False
+     except (KeyError, OSError, RuntimeError, TypeError, ValueError):
+         return False
++    reservation = rows[0].fields
++    provider = run.get("provider")
++    if provider not in ("kas", "codex") or run.get("backend") not in (None, "", provider):
++        return False
++    extra = {}
++    if provider == "codex" or run.get("worker_tier"):
++        model, effort = run.get("requested_model"), run.get("reasoning_effort")
++        brief_hash = reservation.get("Brief SHA256")
++        if (run.get("worker_tier") not in ("simple", "medium", "complex") or run.get("backend") != provider
++                or not isinstance(run.get("session_id"), str) or run["session_id"] in ("", parent_acp)
++                or run.get("result_complete") is not True or not isinstance(model, str) or not model
++                or model != run.get("resolved_model") or reservation.get("Parent ACP") != parent_acp
++                or hashlib.sha256(run["task"].encode()).hexdigest() != brief_hash
++                or (provider == "codex" and (not effort or not model.endswith(f"[{effort}]")))):
++            return False
++        extra = {"provider": provider, "sessionId": run["session_id"], "workerTier": run["worker_tier"]}
++    if review_file is not None:
++        digest = review_file_digest(Path(snap.canonical_path), snap.space, snap.intent_dir, review_file)
++        if digest in ("absent", reservation.get("Initial Digest")):
++            return False
++        extra["digest"] = digest
+     try:
+         _write(path, {
+             "parent": slot.session_key, "parentAcp": parent_acp, "repo": snap.canonical_path, "space": snap.space,
+             "intent": snap.intent_dir, "requestId": request_id, "reviewFile": review_file, "reviewer": reviewer,
+-            "runId": run_id,
+-            **({"digest": review_file_digest(Path(snap.canonical_path), snap.space, snap.intent_dir, review_file)}
+-               if review_file is not None else {"briefSha256": brief_hash}),
++            "runId": run_id, "briefSha256": brief_hash, **extra,
+         }, exclusive=True)
+     except FileExistsError:
+         return False
+@@ -176,6 +195,7 @@ def review_file_digest(repo: Path, space: str, intent_dir: str, review_file: str
+         info = target.lstat()
+         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > MAX_REVIEW_BYTES:
+             return "absent"
+-        return hashlib.sha256(target.read_bytes()).hexdigest()
++        data = target.read_bytes()
++        return hashlib.sha256(data).hexdigest() if data.strip() else "absent"
+     except OSError:
+         return "absent"
+diff --git a/payload/aidlc-kiro/.kiro/agents/aidlc-architect-agent.json b/payload/aidlc-kiro/.kiro/agents/aidlc-architect-agent.json
+index f9b18da..d66fa7f 100644
+--- a/payload/aidlc-kiro/.kiro/agents/aidlc-architect-agent.json
++++ b/payload/aidlc-kiro/.kiro/agents/aidlc-architect-agent.json
+@@ -111,6 +111,12 @@
+     "file://aidlc/active-memory/**/*.md"
+   ],
+   "hooks": {
++    "userPromptSubmit": [
++      {
++        "command": "bun .kiro/hooks/aidlc-crew-reviewer-scope.ts bind; exit $LASTEXITCODE",
++        "timeout_ms": 10000
++      }
++    ],
+     "preToolUse": [
+       {
+         "matcher": "fs_write",
+diff --git a/payload/aidlc-kiro/.kiro/agents/aidlc-architecture-reviewer-agent.json b/payload/aidlc-kiro/.kiro/agents/aidlc-architecture-reviewer-agent.json
+index 6da89d2..ca53d03 100644
+--- a/payload/aidlc-kiro/.kiro/agents/aidlc-architecture-reviewer-agent.json
++++ b/payload/aidlc-kiro/.kiro/agents/aidlc-architecture-reviewer-agent.json
+@@ -110,6 +110,12 @@
+     "file://aidlc/active-memory/**/*.md"
+   ],
+   "hooks": {
++    "userPromptSubmit": [
++      {
++        "command": "bun .kiro/hooks/aidlc-crew-reviewer-scope.ts bind; exit $LASTEXITCODE",
++        "timeout_ms": 10000
++      }
++    ],
+     "preToolUse": [
+       {
+         "matcher": "fs_write",
+diff --git a/payload/aidlc-kiro/.kiro/agents/aidlc-design-agent.json b/payload/aidlc-kiro/.kiro/agents/aidlc-design-agent.json
+index 1e787ce..9bf4fac 100644
+--- a/payload/aidlc-kiro/.kiro/agents/aidlc-design-agent.json
++++ b/payload/aidlc-kiro/.kiro/agents/aidlc-design-agent.json
+@@ -111,6 +111,12 @@
+     "file://aidlc/active-memory/**/*.md"
+   ],
+   "hooks": {
++    "userPromptSubmit": [
++      {
++        "command": "bun .kiro/hooks/aidlc-crew-reviewer-scope.ts bind; exit $LASTEXITCODE",
++        "timeout_ms": 10000
++      }
++    ],
+     "preToolUse": [
+       {
+         "matcher": "fs_write",
+diff --git a/payload/aidlc-kiro/.kiro/agents/aidlc-developer-agent.json b/payload/aidlc-kiro/.kiro/agents/aidlc-developer-agent.json
+index 77b4c2a..9ed158e 100644
+--- a/payload/aidlc-kiro/.kiro/agents/aidlc-developer-agent.json
++++ b/payload/aidlc-kiro/.kiro/agents/aidlc-developer-agent.json
+@@ -116,6 +116,12 @@
+     "file://aidlc/active-memory/**/*.md"
+   ],
+   "hooks": {
++    "userPromptSubmit": [
++      {
++        "command": "bun .kiro/hooks/aidlc-crew-reviewer-scope.ts bind; exit $LASTEXITCODE",
++        "timeout_ms": 10000
++      }
++    ],
+     "preToolUse": [
+       {
+         "matcher": "fs_write",
+diff --git a/payload/aidlc-kiro/.kiro/agents/aidlc-devsecops-agent.json b/payload/aidlc-kiro/.kiro/agents/aidlc-devsecops-agent.json
+index ed9aa82..a956b01 100644
+--- a/payload/aidlc-kiro/.kiro/agents/aidlc-devsecops-agent.json
++++ b/payload/aidlc-kiro/.kiro/agents/aidlc-devsecops-agent.json
+@@ -111,6 +111,12 @@
+     "file://aidlc/active-memory/**/*.md"
+   ],
+   "hooks": {
++    "userPromptSubmit": [
++      {
++        "command": "bun .kiro/hooks/aidlc-crew-reviewer-scope.ts bind; exit $LASTEXITCODE",
++        "timeout_ms": 10000
++      }
++    ],
+     "preToolUse": [
+       {
+         "matcher": "fs_write",
+diff --git a/payload/aidlc-kiro/.kiro/agents/aidlc-pipeline-deploy-agent.json b/payload/aidlc-kiro/.kiro/agents/aidlc-pipeline-deploy-agent.json
+index 6001c4c..4c35bf2 100644
+--- a/payload/aidlc-kiro/.kiro/agents/aidlc-pipeline-deploy-agent.json
++++ b/payload/aidlc-kiro/.kiro/agents/aidlc-pipeline-deploy-agent.json
+@@ -111,6 +111,12 @@
+     "file://aidlc/active-memory/**/*.md"
+   ],
+   "hooks": {
++    "userPromptSubmit": [
++      {
++        "command": "bun .kiro/hooks/aidlc-crew-reviewer-scope.ts bind; exit $LASTEXITCODE",
++        "timeout_ms": 10000
++      }
++    ],
+     "preToolUse": [
+       {
+         "matcher": "fs_write",
+diff --git a/payload/aidlc-kiro/.kiro/agents/aidlc-product-agent.json b/payload/aidlc-kiro/.kiro/agents/aidlc-product-agent.json
+index 5260a70..f3ba831 100644
+--- a/payload/aidlc-kiro/.kiro/agents/aidlc-product-agent.json
++++ b/payload/aidlc-kiro/.kiro/agents/aidlc-product-agent.json
+@@ -111,6 +111,12 @@
+     "file://aidlc/active-memory/**/*.md"
+   ],
+   "hooks": {
++    "userPromptSubmit": [
++      {
++        "command": "bun .kiro/hooks/aidlc-crew-reviewer-scope.ts bind; exit $LASTEXITCODE",
++        "timeout_ms": 10000
++      }
++    ],
+     "preToolUse": [
+       {
+         "matcher": "fs_write",
+diff --git a/payload/aidlc-kiro/.kiro/agents/aidlc-product-lead-agent.json b/payload/aidlc-kiro/.kiro/agents/aidlc-product-lead-agent.json
+index bcc92e3..536a12f 100644
+--- a/payload/aidlc-kiro/.kiro/agents/aidlc-product-lead-agent.json
++++ b/payload/aidlc-kiro/.kiro/agents/aidlc-product-lead-agent.json
+@@ -110,6 +110,12 @@
+     "file://aidlc/active-memory/**/*.md"
+   ],
+   "hooks": {
++    "userPromptSubmit": [
++      {
++        "command": "bun .kiro/hooks/aidlc-crew-reviewer-scope.ts bind; exit $LASTEXITCODE",
++        "timeout_ms": 10000
++      }
++    ],
+     "preToolUse": [
+       {
+         "matcher": "fs_write",
+diff --git a/payload/aidlc-kiro/.kiro/agents/aidlc-quality-agent.json b/payload/aidlc-kiro/.kiro/agents/aidlc-quality-agent.json
+index cff1edf..c7fae4b 100644
+--- a/payload/aidlc-kiro/.kiro/agents/aidlc-quality-agent.json
++++ b/payload/aidlc-kiro/.kiro/agents/aidlc-quality-agent.json
+@@ -111,6 +111,12 @@
+     "file://aidlc/active-memory/**/*.md"
+   ],
+   "hooks": {
++    "userPromptSubmit": [
++      {
++        "command": "bun .kiro/hooks/aidlc-crew-reviewer-scope.ts bind; exit $LASTEXITCODE",
++        "timeout_ms": 10000
++      }
++    ],
+     "preToolUse": [
+       {
+         "matcher": "fs_write",
+diff --git a/payload/aidlc-kiro/.kiro/hooks/aidlc-crew-reviewer-dispatch.ts b/payload/aidlc-kiro/.kiro/hooks/aidlc-crew-reviewer-dispatch.ts
+index e206edf..f807ed1 100644
+--- a/payload/aidlc-kiro/.kiro/hooks/aidlc-crew-reviewer-dispatch.ts
++++ b/payload/aidlc-kiro/.kiro/hooks/aidlc-crew-reviewer-dispatch.ts
+@@ -17,6 +17,9 @@ import {
+   openReviewRequests,
+   readAuditShardEvents,
+   recordHookDrop,
++  recordDir,
++  reviewFileDigestOnDisk,
++  reviewFileSigner,
+   resolveWorkflowSelection,
+   validSessionId,
+   withAuditLock,
+@@ -194,12 +197,18 @@ function reserve(projectDir: string, event: CrewDispatchEvent): void {
+         auditBlockField(row.block, "Agent Type") === request.reviewer &&
+         !attemptEventDefinitelyBefore(row, request.row));
+       if (taken) throw new Refusal("this review request already has its worker");
+-      recordCrewDispatch(projectDir, open.intent, open.space, { reviewer: request.reviewer, requestId: request.requestId });
++      const record = recordDir(projectDir, open.intent, open.space);
++      if (!record) throw new Refusal("missing workflow record");
++      recordCrewDispatch(projectDir, open.intent, open.space, {
++        reviewer: request.reviewer, requestId: request.requestId,
++        scope: { "Parent ACP": open.sessionId, "Brief SHA256": sha(task.trim()),
++          "Initial Digest": reviewFileDigestOnDisk(join(record, request.reviewFile)) },
++      });
+     } else {
+       if (!event.session_key?.startsWith("dashboard:") || event.subagent_id || typeof agent !== "string") {
+         throw new Refusal("only the Studio conductor may dispatch regular specialists");
+       }
+-      const work = regularWork(projectDir, open, agent, sha(task), event.session_key);
++      const work = regularWork(projectDir, open, agent, sha(task.trim()), event.session_key);
+       recordCrewDispatch(projectDir, open.intent, open.space, {
+         reviewer: work.agent, requestId: work.id,
+         scope: { Stage: work.stage, ...(work.unit ? { Unit: work.unit } : {}),
+@@ -223,7 +232,7 @@ function admit(projectDir: string, event: CrewDispatchEvent): void {
+     const requestId = work?.id ?? review?.requestId;
+     const reviewer = work?.agent ?? review?.reviewer;
+     if (!reviewer || !requestId) return;
+-    if (work && (typeof event.tool_input?.task !== "string" || sha(event.tool_input.task) !== work.hash)) return;
++    if (work && (typeof event.tool_input?.task !== "string" || sha(event.tool_input.task.trim()) !== work.hash)) return;
+     const runId = parseCrewReceipt(output, reviewer);
+     if (runId === null) return;
+     const reserved = crewDispatchRows(open.events, requestId);
+@@ -265,11 +274,21 @@ function handoff(open: Workflow, projectDir: string, bound: string,
+     done.space === open.space && done.requestId === requestId &&
+     done.reviewFile === reviewFile && done.reviewer === reviewer && done.runId === bound &&
+     (parent === undefined || done.parent === parent) &&
+-    (reviewFile === null ? done.briefSha256 === hash : /^(?:[0-9a-f]{64}|absent)$/.test(String(done.digest)));
++    (reviewFile === null ? done.briefSha256 === hash : /^[0-9a-f]{64}$/.test(String(done.digest)));
+   if (!ok) return null;
+   // The run itself is Crew's own record: who it was, for whom, and on what.
+   try {
+     const run = JSON.parse(readFileSync(join(home, "subagents", String(done.runId), "state.json"), "utf-8"));
++    if (run.worker_tier || run.provider === "codex" || done.workerTier) {
++      if (!done.workerTier || run.worker_tier !== done.workerTier || run.provider !== done.provider ||
++          run.backend !== run.provider || run.session_id !== done.sessionId || run.result_complete !== true ||
++          sha(run.task) !== done.briefSha256) return null;
++      if (reviewFile) {
++        const record = recordDir(projectDir, open.intent, open.space);
++        const file = record && join(record, reviewFile);
++        if (!file || reviewFileDigestOnDisk(file) !== done.digest || reviewFileSigner(readFileSync(file)) !== reviewer) return null;
++      }
++    }
+     if (run.id !== done.runId || run.agent !== reviewer || run.parent_session !== done.parent ||
+         !sameDir(run.cwd, projectDir) || typeof run.task !== "string" ||
+         (reviewFile === null ? sha(run.task) !== hash : !run.task.includes(reviewFile))) return null;
+diff --git a/payload/aidlc-kiro/.kiro/hooks/aidlc-crew-reviewer-scope.ts b/payload/aidlc-kiro/.kiro/hooks/aidlc-crew-reviewer-scope.ts
+index f136ca3..37d90be 100644
+--- a/payload/aidlc-kiro/.kiro/hooks/aidlc-crew-reviewer-scope.ts
++++ b/payload/aidlc-kiro/.kiro/hooks/aidlc-crew-reviewer-scope.ts
+@@ -19,6 +19,8 @@ import {
+   getField,
+ } from "../tools/aidlc-lib.ts";
+
++import { crewBoundRun } from "../tools/aidlc-crew-review.ts";
++
+ const REVIEWER = "aidlc-architecture-reviewer-agent";
+
+ export interface CrewReviewerEvent {
+@@ -54,8 +56,13 @@ export function crewReviewerGuard(event: CrewReviewerEvent, operation: string, p
+       throw new Error("Crew reviewer identity is incomplete");
+     }
+     const run = JSON.parse(readFileSync(join(home, "subagents", runId, "state.json"), "utf8"));
++    // Codex fires prompt observers but does not offer a per-tool spec gate.
++    if (operation === "bind" && run.provider !== "codex") return 0;
++    const codex = run.provider === "codex" && run.backend === "codex" &&
++      ["simple", "medium", "complex"].includes(run.worker_tier);
+     const child = validSessionId(run.session_id);
+-    if (run.id !== runId || run.parent_session !== parent || run.agent !== event.agent_role || run.provider !== "kas" ||
++    if (run.id !== runId || run.parent_session !== parent || run.agent !== event.agent_role || (!codex && run.provider !== "kas") ||
++        (run.backend && run.backend !== run.provider) || (codex && event.session_id !== child) ||
+         !child || (project !== undefined && (event.session_id !== child || project !== run.cwd))) {
+       throw new Error("Crew reviewer does not match the run record");
+     }
+@@ -91,6 +98,18 @@ export function crewReviewerGuard(event: CrewReviewerEvent, operation: string, p
+         auditBlockField(row.block, "Brief SHA256") === hash);
+       if (!reserved) throw new Error("Crew specialist has no matching active workflow reservation");
+     }
++    if (codex) {
++      const hash = createHash("sha256").update(run.task).digest("hex");
++      const bound = rows.some(row => {
++        const id = auditBlockField(row.block, "Request Id");
++        return row.event === "SUBAGENT_DISPATCHED" && id && (review ? id === scope.requestId : id.startsWith("work:")) &&
++          auditBlockField(row.block, "Parent ACP") === scope.parentAcp &&
++          auditBlockField(row.block, "Agent Type") === run.agent &&
++          (review || auditBlockField(row.block, "Stage") === currentStage) &&
++          auditBlockField(row.block, "Brief SHA256") === hash && crewBoundRun(rows, id) === runId;
++      });
++      if (!bound) throw new Error("No matching Crew run receipt for the active AI-DLC task");
++    }
+     noteHelperSession(scope.repo, scope.parentAcp, child);
+     const workflow = enterHookWorkflow(scope.repo, child);
+     try {
+@@ -101,6 +120,11 @@ export function crewReviewerGuard(event: CrewReviewerEvent, operation: string, p
+     } finally {
+       workflow.restore();
+     }
++    if (operation === "bind") {
++      const output = review ? "Write only the requested review file " + scope.reviewFile : "Write only assigned stage outputs";
++      console.log(`AI-DLC worker ${runId} bound. ${output}. Leave workflow state, approvals and dispatch to the conductor.`);
++      return 0;
++    }
+     if (operation === "read") return 0;
+     if (!review) {
+       if (operation === "shell") return 0;
+diff --git a/payload/manifest.json b/payload/manifest.json
+index 3e117dd..438f287 100644
+--- a/payload/manifest.json
++++ b/payload/manifest.json
+@@ -13,7 +13,7 @@
+     8
+   ],
+   "stageCount": 33,
+-  "payloadDigest": "aadb1f6a04aa7c3a247d8c47cbb5ef279b286352df8d5f8d04a3c239a6b65ce0",
++  "payloadDigest": "df1573b8e8d15eaca285914d73fcb0a9ef379697b5181d72e3a6d120bf7fbe5c",
+   "fileCount": 376,
+   "mergeTargets": {
+     ".kiro/settings/cli.json": {
+@@ -66,8 +66,8 @@
+   "files": [
+     {
+       "path": ".kiro/agents/aidlc-architect-agent.json",
+-      "sha256": "9cfa2b928ab2bca90ae91eea16b0f5e4c0b2fe7b44ac62254a6d2b8e1a851e5f",
+-      "size": 12656,
++      "sha256": "fe4174a7b05cf6d4a7965fab1befd096cccbd1cc9aff05ba6610fea18e5fb3fe",
++      "size": 12825,
+       "ownership": "framework-mutable"
+     },
+     {
+@@ -78,8 +78,8 @@
+     },
+     {
+       "path": ".kiro/agents/aidlc-architecture-reviewer-agent.json",
+-      "sha256": "fc2fedc68b99a0e9f2eb6d1e740217d54e5fb5357ac6ec6cb2b27c2c41a18c9d",
+-      "size": 13220,
++      "sha256": "a63ff4b99af5cce6a0682b2d0fde5c27a3f15c036dc23ef1e8183e931deffd4d",
++      "size": 13389,
+       "ownership": "framework-mutable"
+     },
+     {
+@@ -138,8 +138,8 @@
+     },
+     {
+       "path": ".kiro/agents/aidlc-design-agent.json",
+-      "sha256": "5b065d48d16d355589b85f94593e4ec15e3025c97d3588ba90c1d9ff966223a0",
+-      "size": 12618,
++      "sha256": "57586bd1d0fa9e5cee4ad876ca8a2bae9c9fe4adcbe854f7d456f43633e8dbe2",
++      "size": 12787,
+       "ownership": "framework-mutable"
+     },
+     {
+@@ -150,8 +150,8 @@
+     },
+     {
+       "path": ".kiro/agents/aidlc-developer-agent.json",
+-      "sha256": "5c49c39d314e7cdfe26a3477e707f071f7d5b1e958932420694d72ae44ea1968",
+-      "size": 12868,
++      "sha256": "5f41d412170c25cf6a7a6685af26129af6b6423b53893f47fb6cfde0bf979ab6",
++      "size": 13037,
+       "ownership": "framework-mutable"
+     },
+     {
+@@ -162,8 +162,8 @@
+     },
+     {
+       "path": ".kiro/agents/aidlc-devsecops-agent.json",
+-      "sha256": "85614c9e8aa20e7d81f86a7eb520cec2f666e15777992cb332eaae7a88749d41",
+-      "size": 12636,
++      "sha256": "451ab7a9d854a87f0c1c9f5665866a82d007fcfee0ccaaff6384ab546affd22e",
++      "size": 12805,
+       "ownership": "framework-mutable"
+     },
+     {
+@@ -186,8 +186,8 @@
+     },
+     {
+       "path": ".kiro/agents/aidlc-pipeline-deploy-agent.json",
+-      "sha256": "91a01e58b22186e908164a14b4cee19975198bec97ca7124b251ec14ee8cf7a0",
+-      "size": 12659,
++      "sha256": "579bf775d82b5e78e83897326e656904bd686012b5eaf38302d3043e2f3ac930",
++      "size": 12828,
+       "ownership": "framework-mutable"
+     },
+     {
+@@ -198,8 +198,8 @@
+     },
+     {
+       "path": ".kiro/agents/aidlc-product-agent.json",
+-      "sha256": "6eec5363bc3e3d4d57f6fca9cc3c7923db4663adc95093a4f0d7db303bf2b7e5",
+-      "size": 12646,
++      "sha256": "c68727d198051eed16d9c6d3cf307190eb0c7828ba47ef107b17ff0841c6acae",
++      "size": 12815,
+       "ownership": "framework-mutable"
+     },
+     {
+@@ -210,8 +210,8 @@
+     },
+     {
+       "path": ".kiro/agents/aidlc-product-lead-agent.json",
+-      "sha256": "a0152519616f708018fcf7e641cebc37fb964f8ef5242d3d30fd7c38e8ba6613",
+-      "size": 13154,
++      "sha256": "e11e45d7aeaef781412c1d498b62b5f5db0ab24b372fcb906c3863d7624fca31",
++      "size": 13323,
+       "ownership": "framework-mutable"
+     },
+     {
+@@ -222,8 +222,8 @@
+     },
+     {
+       "path": ".kiro/agents/aidlc-quality-agent.json",
+-      "sha256": "1aae0df8c7c7c51f2850f79c3040d6f022c5ce8a39a24053d9611f32da92eb9a",
+-      "size": 12623,
++      "sha256": "4ed7f604daabff665349a3aa08181213ce2f6b929b05354ce4acff55b761ffcd",
++      "size": 12792,
+       "ownership": "framework-mutable"
+     },
+     {
+@@ -552,14 +552,14 @@
+     },
+     {
+       "path": ".kiro/hooks/aidlc-crew-reviewer-dispatch.ts",
+-      "sha256": "e603bfc126270faf812be568477d9edb342ef6d9366a4f8fa53945c92e90873a",
+-      "size": 17103,
++      "sha256": "114ef9ad6f66e4fc29601210d002e48b15360b2f973fad496cada8a70bc736b7",
++      "size": 18129,
+       "ownership": "framework"
+     },
+     {
+       "path": ".kiro/hooks/aidlc-crew-reviewer-scope.ts",
+-      "sha256": "85cae39f44b14776b612ab5a47f31bf065f9dd0ab9f836dd6692f923b1999b59",
+-      "size": 8260,
++      "sha256": "4912f2c6e492e297528d338e2e2db4af9576ef34716c887ed32aa09d554159fb",
++      "size": 9764,
+       "ownership": "framework"
+     },
+     {
+diff --git a/tests/test_payload_crew_reviewer_flow.py b/tests/test_payload_crew_reviewer_flow.py
+index 458190f..d22b1e8 100644
+--- a/tests/test_payload_crew_reviewer_flow.py
++++ b/tests/test_payload_crew_reviewer_flow.py
+@@ -154,13 +154,59 @@ def host_completes(review, clock, monkeypatch, *, outcome="ok", agent=REVIEWER,
+                                             S(session_key="dashboard:slot", key="slot"), SESSION, host)
+
+
+-def crew_record(review, parent="dashboard:slot", run=RUN, task=None, cwd=None) -> None:
++CHILD = "22222222-1111-2222-3333-444455556666"
++CODEX = {"provider": "codex", "backend": "codex", "worker_tier": "medium", "session_id": CHILD,
++         "requested_model": "model[high]", "resolved_model": "model[high]", "reasoning_effort": "high",
++         "result_complete": True}
++
++
++def bind_worker(review, agent, child=CHILD, code=0):
++    payload = {"session_id": child, "agent_role": agent, "subagent_id": RUN, "parent_session_key": "dashboard:slot"}
++    done = subprocess.run([BUN, ".kiro/hooks/aidlc-crew-reviewer-scope.ts", "bind"], cwd=review.root,
++                          input=json.dumps(payload), env={**_env(), "KIROCREW_HOME": str(review.home)},
++                          text=True, capture_output=True, timeout=30)
++    assert done.returncode == code, done.stderr
++    assert (f"AI-DLC worker {RUN} bound" in done.stdout) == (code == 0)
++
++
++def crew_record(review, parent="dashboard:slot", run=RUN, task=None, cwd=None, **extra) -> None:
+     """Crew's own state.json of the run: who it was, for whom, on what."""
+     state = review.home / "subagents" / run / "state.json"
+     state.parent.mkdir(parents=True, exist_ok=True)
+     state.write_text(json.dumps({"id": run, "agent": REVIEWER, "parent_session": parent,
+                                  "cwd": str(review.root if cwd is None else cwd),
+-                                 "task": task if task is not None else review.request["reviewFile"], "provider": "kas"}))
++                                 "task": task if task is not None else
++                                     f"Review the components. Write {review.request['reviewFile']}. Date for this review: now.",
++                                 "provider": "kas", **extra}))
++
++
++def test_codex_review_requires_matching_child_model_brief_and_fresh_signed_output(review, clock, monkeypatch):
++    spawn(review)
++    admit(review)
++    crew_record(review, **CODEX)
++    assert not host_completes(review, clock, monkeypatch)
++    reader = CT.studio_module("aidlc_reader").AidlcReader(clock)
++    snap = S(stable=True, stage="domain-design", canonical_path=str(review.root), space="default",
++             intent_dir=review.record.name, audit=reader.read_audit(review.root, "default", review.record.name))
++    CT.studio_module("crew_reviewer").publish_scope(
++        review.home / "apps" / "aidlc-studio" / "data", snap, S(archived=False, paused=False),
++        S(session_key="dashboard:slot"), SESSION)
++    bind_worker(review, REVIEWER, SESSION, 2)
++    bind_worker(review, REVIEWER)
++    review.file.write_text(REVIEW)
++    for change in ({"backend": "kas"}, {"reasoning_effort": "low"}, {"result_complete": False},
++                   {"task": "Different brief " + review.request["reviewFile"]}):
++        crew_record(review, **{**CODEX, **change})
++        assert not host_completes(review, clock, monkeypatch)
++    crew_record(review, **CODEX)
++    assert host_completes(review, clock, monkeypatch)
++    review.file.write_text(REVIEW + "changed")
++    verdict_hook(review)
++    assert "SUBAGENT_COMPLETED" not in names(review)
++    review.file.write_text(REVIEW)
++    verdict_hook(review)
++    assert names(review).count("SUBAGENT_COMPLETED") == 1
++    assert json.loads(verdict(review).stdout)["emitted"] == "REVIEW_COMPLETED"
+
+
+ def test_one_reviewer_run_is_reserved_under_the_audit_lock_and_everything_else_is_refused(review):
+@@ -451,7 +497,8 @@ def test_single_stage_engine_refuses_review_without_summary_confirmation(tmp_pat
+     assert completed["Workflow"] == "single-stage:domain-design"
+
+
+-def test_pipeline_worker_uses_the_same_crew_receipt_and_host_completion(tmp_path, clock, monkeypatch):
++@pytest.mark.parametrize("extra", [{}, CODEX], ids=["kas", "codex"])
++def test_pipeline_worker_uses_the_same_crew_receipt_and_host_completion(tmp_path, clock, monkeypatch, extra):
+     root = tmp_path / "repo"
+     shutil.copytree(PAYLOAD, root)
+     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+@@ -511,7 +558,9 @@ def test_pipeline_worker_uses_the_same_crew_receipt_and_host_completion(tmp_path
+     run = r.home / "subagents" / RUN / "state.json"
+     run.parent.mkdir(parents=True)
+     run.write_text(json.dumps({"id": RUN, "agent": agent, "parent_session": session,
+-                               "cwd": str(root), "task": call["task"], "provider": "kas"}))
++                               "cwd": str(root), "task": call["task"], "provider": "kas", **extra}))
++    if extra:
++        bind_worker(r, agent)
+     snap.audit = reader.read_audit(root, "default", state.parent.name)
+     start = next(e for e in snap.audit.events if e.event == "SUBAGENT_DISPATCHED")
+     host = CT.studio_module("sessions").HostBridge(clock, logging.getLogger(__name__))

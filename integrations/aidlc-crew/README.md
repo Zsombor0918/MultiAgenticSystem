@@ -1,6 +1,6 @@
 # AI-DLC Studio delegation
 
-**Codex worker rollout is blocked at P0.** See the [offline isolation check and findings](WORKER_BACKEND_P0.md). The launcher and runtime patches are unchanged.
+**Worker selection is opt-in.** The [installation and acceptance guide](WORKER_BACKEND.md) covers the Kiro/Codex switch, per-backend Jev tiers, native Codex effort and Studio binding. The feature branch includes source patches and offline checks. Authenticated use still needs local acceptance. The [earlier isolation findings](WORKER_BACKEND_P0.md) remain relevant for Trust mode.
 
 The active launcher uses `.runtime/kirocrew-venv`, Kiro Crew **0.13.0**, Python 3.12 and Kiro CLI **2.37.0** in KAS V3 CLI relay mode. `kirocrew-venv-current` points to 0.14.3 and is not the launcher environment. Studio is **2.0.1** at `8b3881d4737399c3394d8d187f102a5c95d6e528`. Its payload is AI-DLC **2.11.3** at `a8721be3631e6a254cf524ea57e5932aa56b4149`, with Studio's four upstream patches. Bun is **1.4.4**. Keep the upstream license notices.
 
@@ -14,22 +14,30 @@ git apply --check "$MAS_REPO/integrations/aidlc-crew/crew.patch"
 git apply "$MAS_REPO/integrations/aidlc-crew/crew.patch"
 git apply --check "$MAS_REPO/integrations/aidlc-crew/crew-posttooluse-input.patch"
 git apply "$MAS_REPO/integrations/aidlc-crew/crew-posttooluse-input.patch"
+for patch in crew-worker-routing-0.13.0.patch crew-worker-ui-0.13.0.patch; do
+  git apply --check "$MAS_REPO/integrations/aidlc-crew/$patch" && git apply "$MAS_REPO/integrations/aidlc-crew/$patch" || exit 1
+done
+(cd website && npm ci && npm run build) || exit 1
+mkdir -p src/kiro_crew/static/dist
+cp -a website/dist/. src/kiro_crew/static/dist/
 cd "$STUDIO_SOURCE"
 git apply --check "$MAS_REPO/integrations/aidlc-crew/studio-2.0.1.patch"
 git apply "$MAS_REPO/integrations/aidlc-crew/studio-2.0.1.patch"
+git apply --check "$MAS_REPO/integrations/aidlc-crew/studio-worker-binding-2.0.1.patch"
+git apply "$MAS_REPO/integrations/aidlc-crew/studio-worker-binding-2.0.1.patch"
 ```
 
 Do not refresh Studio's payload from AI-DLC after applying our patch: the refresh overwrites it. Recut Studio's `scripts/payload-patches/` against the pinned AI-DLC runtime before any future refresh, then regenerate the manifest and verify the resulting diff.
 
 1. Obtain the official Crew `v0.13.0` source and Studio at the pinned commit. Verify the source IDs and the official Crew release artifacts. Install Crew 0.13.0 in the designated `.runtime/kirocrew-venv` using the official installer and its signature checks, with `KIROCREW_HOME` set to this repository's `.runtime/kirocrew`. See [the recorded install](../../docs/UPGRADE_0.13.0.md). Preserve any existing data home and back it up before replacing a live environment.
-2. In the clean Crew source, apply `crew.patch` followed by `crew-posttooluse-input.patch`, checking each before applying. Both include source and test changes. Install the patched source into the designated venv with `.runtime/kirocrew-venv/bin/python -m pip install --no-deps <crew-source>`. Verify the installed files match the patched source. This source-install route was checked in a temporary venv with existing runtime dependencies, not on a fresh machine.
-3. In the clean Studio checkout, run `git apply --check <repo>/integrations/aidlc-crew/studio-2.0.1.patch`, then `git apply` it. The diff contains the updated payload manifest and targeted tests. Do not regenerate the manifest unless payload content changes. Install the patched local app using `kirocrew app install <studio-source>` and enable only this app. If an app already exists, use Studio's documented update flow and inspect the preview.
+2. In the clean Crew source, apply the four Crew patches in the order above. Build and stage the dashboard before packaging. Install the patched source into the designated venv with `.runtime/kirocrew-venv/bin/python -m pip install --no-deps <crew-source>`. Verify the installed files match the patched source. This source-install route was checked in a temporary venv with existing runtime dependencies, not on a fresh machine.
+3. In the clean Studio checkout, apply both Studio patches in the order above. They include the corresponding payload manifest and targeted tests. Do not regenerate the manifest unless payload content changes. Install the patched local app using `kirocrew app install <studio-source>` and enable only this app. If an app already exists, use Studio's documented update flow and inspect the preview.
 4. Start from VS Code **Kiro Crew: Start**. Studio → Settings → About must show Bun available to conversations. Register the target repository in Studio, run its preflight and use its receipt-backed **Install AI-DLC** flow. For an existing installation use the previewed upgrade and preserve project files, intents, audit and session bindings. Check the transaction receipt and the 376-entry payload manifest, accounting for managed JSON merge targets.
 5. Use Crew's owner-facing agent MCP controls to add its managed `kirocrew-core` server to the `aidlc` template. The conductor's patched profile exposes `@kirocrew-core/spawn_run`; its existing hook refuses other tools from that server. Add the target's canonical directory to `agent.subagent_cwd_allowed_roots` while retaining the existing roots. Keep Crew's normal permissions and project hook consent.
 6. With the gateway stopped, set `hooks.auto_approve_subagent_spawn=true` and add only `@kirocrew-core/spawn_run` to `hooks.auto_approve_tool_identities`. These hooks fields are consumed by the Crew 0.13.0 loader even though its single-key CLI setter does not expose them. Keep `hooks.auto_approve_subagent_tools` off. Crew's native worker-start flag is gateway-wide. The separate tool grant still goes through the conductor's PreToolUse. Give project hook consent for the reviewed fixture through Crew's normal project hook setting.
 7. Configure `agent.acp_backend=kas`, `agent.kas_bundle=false`, `decisions.model_route_derive=true` and owner-approved Jev consent for `tool_args`. Use `kirocrew config set` for `decisions.model_route.simple=claude-haiku-5.5`, `.medium=claude-sonnet-5.5` and `.complex=claude-opus-5.5`, after checking that the signed-in KAS account offers them. Pins override derivation. The KAS model-list routing gap can still report `unpriced`.
 
-The routing patch intentionally allows named unpinned agents to enter native routing. Explicit spawn, role and backend settings retain their existing precedence. This affects other eligible named agents too. The reviewer's spec hook blocks exit 2, but Crew can continue after a crashed or timed-out spec hook, so this is not a proven fail-closed write boundary.
+Without worker settings, named unpinned agents still enter native routing. With worker settings, explicit spawn pins stay outside automatic selection and conflicting global worker role pins cause a visible refusal. This affects other eligible named agents too. The reviewer's spec hook blocks exit 2, but Crew can continue after a crashed or timed-out spec hook, so this is not a proven fail-closed write boundary.
 
 ## Offline verification
 
@@ -44,7 +52,7 @@ python -m pytest -q tests/test_payload_crew_reviewer_flow.py tests/test_payload_
 python3 -m unittest -v tests/test_startup.py
 ```
 
-Compare the ten installed Crew runtime files with the patched source and check Studio's payload against its manifest. Two target-project paths are merge targets and may legitimately differ from the bundle. Test in a temporary data home and project so that existing workflow state is not changed.
+Compare the installed Crew runtime files and built dashboard with the patched source and check Studio's payload against its manifest. Two target-project paths are merge targets and may legitimately differ from the bundle. Test in a temporary data home and project so that existing workflow state is not changed.
 
 ## Rollback
 

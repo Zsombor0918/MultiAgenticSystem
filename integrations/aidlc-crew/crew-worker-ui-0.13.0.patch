@@ -1,0 +1,196 @@
+diff --git a/website/src/api/client/chatSlotSettings.ts b/website/src/api/client/chatSlotSettings.ts
+index 5674f716..ee67eaaf 100644
+--- a/website/src/api/client/chatSlotSettings.ts
++++ b/website/src/api/client/chatSlotSettings.ts
+@@ -68,8 +68,8 @@ export function createChatSlotSettingsEndpoints({ get, post, put, j, jfetch: fet
+       fetch(backend === undefined ? '/api/models' : '/api/models?backend=' + encodeURIComponent(backend)).then(j),
+     /** One harness's own model list (`?backend=` in the config spelling: `kiro`,
+      *  `kas`, `claude`, ...), for a picker that pins a crewmate to that harness. */
+-    harnessModels: (backend: string) =>
+-      fetch('/api/models?backend=' + encodeURIComponent(backend)).then(j) as Promise<
++    harnessModels: (backend: string, worker = false) =>
++      fetch('/api/models?backend=' + encodeURIComponent(backend) + (worker ? '&worker=1' : '')).then(j) as Promise<
+         { model_name: string; display_name?: string; description?: string }[]
+       >,
+     chatSlotSelectionCapabilities: (slot: string) =>
+diff --git a/website/src/i18n/locales/en.manual.json b/website/src/i18n/locales/en.manual.json
+index 381412ee..9ddcf07c 100644
+--- a/website/src/i18n/locales/en.manual.json
++++ b/website/src/i18n/locales/en.manual.json
+@@ -10687,6 +10687,15 @@
+         "decisions_history_label": "Earlier conversation one decision may carry, in characters",
+         "decisions_history_desc": "Earlier messages of yours and of the agent go with the question, newest first, up to this many characters. Tool output is never sent. Zero sends the message on its own, which is what the main decision model switch was agreed for, so a larger number sends more off the machine.",
+         "decisions_history_desc_summary": "A larger number sends more of the conversation off this machine.",
++        "worker_backend": "Automatic workers",
++        "worker_default": "Use existing Crew settings",
++        "worker_active": "Active for new workers · {{backend}}",
++        "worker_scope": "For unpinned Crew workers only. The orchestrator and chat keep their settings.",
++        "worker_requirements": "Enable Jev, allow tool arguments and set decisions.model_route_derive to true before applying.",
++        "worker_refresh": "Refresh models",
++        "worker_unavailable": "No models returned. Check adapter installation and sign-in, then refresh.",
++        "worker_effort": "{{tier}} effort",
++        "worker_apply": "Apply worker settings",
+         "decisions_tier_simple": "Model for a simple turn",
+         "decisions_tier_medium": "Model for a medium turn",
+         "decisions_tier_complex": "Model for a hard turn",
+diff --git a/website/src/pages/settings/DecisionsCard.tsx b/website/src/pages/settings/DecisionsCard.tsx
+index a33c06a7..86d94924 100644
+--- a/website/src/pages/settings/DecisionsCard.tsx
++++ b/website/src/pages/settings/DecisionsCard.tsx
+@@ -5,6 +5,7 @@ import { Trans } from 'react-i18next'
+ import { resolveLegacyHighlightId } from '../../hooks/useSettingHighlight'
+ import { AlertTriangle, CircleDot, ShieldOff } from 'lucide-react'
+
++import { WorkerRouting } from './WorkerRouting'
+ import { api } from '../../api/client'
+ import { isNotFoundError } from '../../api/apiError'
+ import ErrorNotice from '../../components/ErrorNotice'
+@@ -934,6 +935,15 @@ export function DecisionsCard() {
+                       configMut.mutate({ path: DECISIONS_NUDGE_WAKE_MODEL_PATH, value })
+                     }
+                   />
++                  {shown === 'model.route' && !frozen && (
++                    <WorkerRouting
++                      key={JSON.stringify((configQ.data as { decisions?: { worker_routing?: unknown } })?.decisions?.worker_routing)}
++                      config={configQ.data}
++                      consent={view.enabled && view.toolArgs}
++                      busy={configMut.isPending}
++                      save={value => configMut.mutate({ path: 'decisions.worker_routing', value })}
++                    />
++                  )}
+                 </Suspense>
+               )}
+             </div>
+diff --git a/website/src/pages/settings/WorkerRouting.tsx b/website/src/pages/settings/WorkerRouting.tsx
+new file mode 100644
+index 00000000..006a1c0d
+--- /dev/null
++++ b/website/src/pages/settings/WorkerRouting.tsx
+@@ -0,0 +1,79 @@
++import { useState } from 'react'
++import { useQuery } from '@tanstack/react-query'
++import { api } from '../../api/client'
++import { SettingsSelect } from '../../components/settings'
++import { i18nT } from '../../i18n/t'
++import { DECISIONS_MODEL_ROUTE_TIERS as tiers, readModelRoute } from './decisionsPreview'
++
++type Backend = 'kas' | 'codex'
++type Pins = Record<string, string>
++type Route = { backend?: Backend; tiers?: Partial<Record<Backend, Pins>> }
++type Props = { config: unknown; consent: boolean; busy: boolean; save: (route: Route) => void }
++
++export function WorkerRouting({ config, consent, busy, save }: Props) {
++  const { decisions } = (config ?? {}) as { decisions?: { model_route_derive?: boolean; worker_routing?: Route } }
++  const saved = decisions?.worker_routing
++  const [picked, pick] = useState<Backend | ''>()
++  const [draft, setDraft] = useState<Partial<Record<Backend, Pins>>>({})
++  const backend = picked ?? saved?.backend ?? ''
++  const names = ['Kiro', 'Codex']
++  const legacy = i18nT('pages.developer.featurePreviewsTab.worker_default')
++  const active = saved?.backend === 'kas' ? names[0] : saved?.backend === 'codex' ? names[1] : legacy
++  const query = useQuery({
++    queryKey: ['worker-models', backend],
++    queryFn: () => api.harnessModels(backend, true),
++    enabled: !!backend,
++    staleTime: 60_000,
++    retry: false,
++    refetchOnWindowFocus: false,
++  })
++  const pairs = (query.data ?? []).map(m => m.model_name).filter(id =>
++    id !== 'auto' && (backend !== 'codex' || /\[[a-z][a-z0-9_-]*\]$/.test(id)))
++  const models = [...new Set(pairs.map(id => id.split('[')[0]))]
++  const pins: Pins = backend && (draft[backend] ?? saved?.tiers?.[backend]) ||
++    (backend === 'kas' ? readModelRoute(config) : {})
++  const ready = consent && decisions?.model_route_derive
++  const valid = ready && !query.isError && !query.isFetching && tiers.every(t => pairs.includes(pins[t]))
++  const apply = () => {
++    save(backend ? { backend, tiers: { ...saved?.tiers, [backend]: pins } } : {})
++  }
++  return (
++    <div className="flex flex-col gap-2 border-t border-line pt-3">
++      <SettingsSelect
++        label={i18nT('pages.developer.featurePreviewsTab.worker_backend')}
++        description={i18nT('pages.developer.featurePreviewsTab.worker_scope')}
++        options={['', 'kas', 'codex']} optionLabels={[legacy, ...names]}
++        value={backend} disabled={busy} onChange={v => pick(v as Backend | '')}
++      />
++      <p className="text-xs" role="status">{i18nT('pages.developer.featurePreviewsTab.worker_active', { backend: active })}</p>
++      {backend && <>
++        {!ready && <p className="text-xs">{i18nT('pages.developer.featurePreviewsTab.worker_requirements')}</p>}
++        {!query.isFetching && (!pairs.length || query.isError) &&
++          <p role="alert">{i18nT('pages.developer.featurePreviewsTab.worker_unavailable')}</p>}
++        {tiers.map(tier => {
++          const label = tier[0].toUpperCase() + tier.slice(1)
++          const [model, effort] = (pins[tier] || '').replace(/\]$/, '').split('[')
++          const efforts = pairs.filter(id => id.startsWith(model + '[')).map(id => id.slice(model.length + 1, -1))
++          const change = (id: string) => setDraft({ ...draft, [backend]: { ...pins, [tier]: id } })
++          return (
++            <div key={tier}>
++              <SettingsSelect label={label} value={model} options={models}
++                disabled={busy || !models.length} onChange={change} />
++              {backend === 'codex' && (
++                <SettingsSelect label={i18nT('pages.developer.featurePreviewsTab.worker_effort', { tier: label })}
++                  value={effort ?? ''} options={efforts} disabled={busy || !efforts.length}
++                  onChange={v => change(model + '[' + v + ']')} />
++              )}
++            </div>
++          )
++        })}
++        <button type="button" className="text-sm underline" disabled={busy || query.isFetching}
++          onClick={() => void query.refetch()}>{i18nT('pages.developer.featurePreviewsTab.worker_refresh')}</button>
++      </>}
++      <button type="button" className="rounded border px-3 py-2 text-sm disabled:opacity-50"
++        disabled={busy || (backend ? !valid : !saved?.backend)} onClick={apply}>
++        {i18nT('pages.developer.featurePreviewsTab.worker_apply')}
++      </button>
++    </div>
++  )
++}
+diff --git a/website/src/pages/settings/decisionsCard.test.tsx b/website/src/pages/settings/decisionsCard.test.tsx
+index 76f13e45..63943e5f 100644
+--- a/website/src/pages/settings/decisionsCard.test.tsx
++++ b/website/src/pages/settings/decisionsCard.test.tsx
+@@ -467,6 +467,43 @@ describe('Decisions preview card', () => {
+     expect(link.getAttribute('href')).toBe('/settings/about')
+   })
+
++  it('saves native worker efforts independently and switches back to Kiro', async () => {
++    const kas = { simple: 'small', medium: 'regular', complex: 'large' }
++    const codex = { simple: 'mini[low]', medium: 'standard[medium]', complex: 'large[high]' }
++    const tiers = { kas, codex }
++    stubGateway({ enabled: true, tool_args: true }, { decisions: {
++      bucket: 100, model_route_derive: true, worker_routing: { backend: 'codex', tiers },
++    } })
++    const patch = vi.spyOn(api, 'patchConfig').mockResolvedValue({} as never)
++    const models = vi.spyOn(api, 'harnessModels').mockImplementation(async b =>
++      [...Object.values(b === 'kas' ? kas : codex), ...(b === 'codex' ? ['mini[high]'] : [])]
++        .map(model_name => ({ model_name })) as never)
++    renderSection()
++    await waitFor(() => expect(pointRow("Model for the turn's difficulty")).toBeInTheDocument())
++    openPoint("Model for the turn's difficulty")
++    const apply = await screen.findByText('Apply worker settings')
++    await waitFor(() => expect(apply).toBeEnabled())
++    expect(models).toHaveBeenCalledWith('codex', true)
++    const choose = async (label: string, value: string) => {
++      const field = screen.getByLabelText(label)
++      fireEvent.click(field)
++      fireEvent.click(await screen.findByRole('option', { name: value }))
++    }
++    await choose('Simple effort', 'high')
++    fireEvent.click(apply)
++    await waitFor(() => expect(patch).toHaveBeenCalledWith('decisions.worker_routing', {
++      backend: 'codex', tiers: { kas, codex: { ...codex, simple: 'mini[high]' } },
++    }))
++    await waitFor(() => expect(apply).toBeEnabled())
++    await choose('Automatic workers', 'Kiro')
++    await waitFor(() => expect(apply).toBeEnabled())
++    expect(models).toHaveBeenCalledWith('kas', true)
++    fireEvent.click(apply)
++    await waitFor(() => expect(patch).toHaveBeenLastCalledWith('decisions.worker_routing', {
++      backend: 'kas', tiers,
++    }))
++  })
++
+   it('says where Auto (decision model) is chosen for the model.route point', async () => {
+     stubGateway({ enabled: true })
+     renderSection()

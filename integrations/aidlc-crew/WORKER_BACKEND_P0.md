@@ -1,5 +1,7 @@
 # A Codex-worker elkülönítésének ellenőrzése
 
+**Frissítés, 2026. december 23.** A [megvalósítás és az átvételi próba](WORKER_BACKEND.md) az irányadó. A teljes fájlrendszer-elkülönítés kikerült az átvétel feltételei közül. Az alábbi december 13-i feljegyzés az akkori döntést és méréseket őrzi.
+
 **2026. december 13. · Megállás a [terv](../../docs/research/CROSS_BACKEND_WORKER_ROUTING_PLAN.md#s13) P0/1 pontján.** A branch a vizsgálatot tartalmazza. A kapcsoló, a backendfüggetlen Jev-routing és a Codex-specialisták Studio-integrációja nincs beépítve. Az eddigi Kiro-folyamat, a launcher és a patchek változatlanok. Éles környezetben nincs telepítendő változás.
 
 ## Miért kell itt dönteni?

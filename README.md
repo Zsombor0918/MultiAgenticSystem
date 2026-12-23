@@ -14,6 +14,8 @@ Crew should select appropriate **agents, skills, backend, model, supported effor
 
 ## What works today
 
+The feature branch adds an optional [Jev worker backend switch](integrations/aidlc-crew/WORKER_BACKEND.md). It keeps Kiro as coordinator and selects Kiro or Codex for new unpinned workers. Applying the patches and updating the local dashboard and Studio payload are separate from pulling this repository.
+
 The active local setup uses **Kiro Crew 0.13.0**, **AI-DLC Studio 2.0.1** and its bundled **AI-DLC 2.11.3**. The launcher uses `.runtime/kirocrew-venv`; the separate 0.14.3 venv is not its active environment. Version pins, patches, setup, rollback and offline checks are in the [integration record](integrations/aidlc-crew/README.md).
 
 In the completed CrewLab calculator pilot, AI-DLC maintained the workflow and genuine human gates while Crew `spawn_run` ran a developer, a product reviewer and architecture reviewers. Their completions reached the orchestrator and the workflow reached its end. The approved plan was implemented, independently reviewed and tested. Requirements and build-and-test also contained inline work: the pilot does not show that every stage or specialist delegates. The earlier Todo reviewer reached its domain-design approval gate.

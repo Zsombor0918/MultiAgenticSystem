@@ -1,0 +1,939 @@
+diff --git a/src/kiro_crew/acp/client_native_children.py b/src/kiro_crew/acp/client_native_children.py
+index 962fffa2..e49741dc 100644
+--- a/src/kiro_crew/acp/client_native_children.py
++++ b/src/kiro_crew/acp/client_native_children.py
+@@ -118,7 +118,7 @@ CLAUDE_CLIENT_CAPABILITIES: dict = {
+ #: the shared :data:`ACP_CLIENT_CAPABILITIES` unchanged.
+ CLIENT_CAPABILITIES_BY_BACKEND: dict[str, dict] = {
+     ACP_BACKEND_CLAUDE: CLAUDE_CLIENT_CAPABILITIES,
+-    ACP_BACKEND_CODEX: {**ACP_CLIENT_CAPABILITIES, "session": {"compaction": {}}},
++    ACP_BACKEND_CODEX: {**ACP_CLIENT_CAPABILITIES, "session": {"compaction": {}, "notices": {}}},
+ }
+
+ #: The longest JSON-RPC id of a child's request kept for its Stop; a longer one is not
+diff --git a/src/kiro_crew/acp/codex_subagent_wire.py b/src/kiro_crew/acp/codex_subagent_wire.py
+index 34c36300..f66ac5f7 100644
+--- a/src/kiro_crew/acp/codex_subagent_wire.py
++++ b/src/kiro_crew/acp/codex_subagent_wire.py
+@@ -23,7 +23,7 @@ CODEX_CLIENT_CAPABILITIES: dict = {
+     "subagents": {},
+     # Opts into codex-acp's native compaction lifecycle frames, as the Codex row
+     # of ``client_native_children.CLIENT_CAPABILITIES_BY_BACKEND`` does.
+-    "session": {"compaction": {}},
++    "session": {"compaction": {}, "notices": {}},
+ }
+
+ #: A native subagent's lifecycle, sent on its PARENT's session after
+diff --git a/src/kiro_crew/agent_sdk/backends_turns.py b/src/kiro_crew/agent_sdk/backends_turns.py
+index 50bb9114..8f550122 100644
+--- a/src/kiro_crew/agent_sdk/backends_turns.py
++++ b/src/kiro_crew/agent_sdk/backends_turns.py
+@@ -652,7 +652,7 @@ ACP_BACKENDS_PLAN_CHECKLIST = frozenset({ACP_BACKEND_CLAUDE})
+ # by the name the session advertised for it. A ``notice`` read between prompts
+ # starts an agent-started turn, as an ``agent_message_chunk`` does
+ # (``client_transport._starts_agent_turn``), and a native child's reaches its card
+-# as the child's text. claude is the member: claude-agent-acp 0.107.0 sends a client
++# as the child's text. claude-agent-acp 0.107.0 sends a client
+ # with the capability its advisories (a hook's informational message, a model
+ # fallback, an MCP server that did not start, Auto mode falling back) as ``notice``
+ # updates and a client without it each advisory as a blockquote
+@@ -664,7 +664,8 @@ ACP_BACKENDS_PLAN_CHECKLIST = frozenset({ACP_BACKEND_CLAUDE})
+ # out: their advisories are frames of their own and their modes are agents, which the
+ # agent switch already reports. So do goose and copilot, whose ``current_mode_update``
+ # is a routing tripwire.
+-ACP_BACKENDS_HARNESS_NOTICES = frozenset({ACP_BACKEND_CLAUDE})
++# Codex reports provider-side model reroutes as structured notices.
++ACP_BACKENDS_HARNESS_NOTICES = frozenset({ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX})
+
+ # Backends whose session asks the harness for its raw agent SDK messages about
+ # background tasks and API retries, and whose ``AcpClient`` reads them
+diff --git a/src/kiro_crew/agent_sdk/spec_hooks.py b/src/kiro_crew/agent_sdk/spec_hooks.py
+index 07766420..cab72b22 100644
+--- a/src/kiro_crew/agent_sdk/spec_hooks.py
++++ b/src/kiro_crew/agent_sdk/spec_hooks.py
+@@ -1723,7 +1723,7 @@ def provider_session_key(provider: object) -> str:
+
+
+ async def turn_spec_hooks(
+-    provider: object, agent_id: str, *, project_hooks: bool = True
++    provider: object, agent_id: str, *, project_hooks: bool = True, worker: bool = False
+ ) -> TurnSpecHooks:
+     """The spec hooks a subagent or task-runner turn gates on, and how.
+
+@@ -1741,7 +1741,7 @@ async def turn_spec_hooks(
+     hooks, whatever the folder's choice; the user-level spec's hooks still fire.
+     """
+     if _fires_observer_spec_hooks_only(provider):
+-        return await _observer_turn_spec_hooks(provider, agent_id)
++        return await _observer_turn_spec_hooks(provider, agent_id, worker=worker and project_hooks)
+     if not capabilities_of(provider).crew_fires_spec_hooks:
+         return _NOT_GATED
+     cwd = getattr(provider, "cwd", "")
+@@ -1788,7 +1788,9 @@ async def turn_spec_hooks(
+     return TurnSpecHooks(hooks, work_dir, False, True, tuple(lost))
+
+
+-async def _observer_turn_spec_hooks(provider: object, agent_id: str) -> TurnSpecHooks:
++async def _observer_turn_spec_hooks(
++    provider: object, agent_id: str, *, worker: bool = False
++) -> TurnSpecHooks:
+     """:func:`turn_spec_hooks` on a backend that fires only the observer events."""
+     cwd = getattr(provider, "cwd", "")
+     work_dir = cwd if isinstance(cwd, str) and cwd else None
+@@ -1802,6 +1804,9 @@ async def _observer_turn_spec_hooks(provider: object, agent_id: str) -> TurnSpec
+                 agent_id,
+                 spec_project_dir(provider),
+                 session_key=provider_session_key(provider),
++                # Reuse the folder's explicit hook choice for the AI-DLC child.
++                # This reads hooks only, never the project's MCP commands.
++                kas_checkout=work_dir if worker else None,
+             )
+         )
+     except Exception:  # noqa: BLE001 - no hook here gates, so none runs this turn
+diff --git a/src/kiro_crew/config/sections_decisions.py b/src/kiro_crew/config/sections_decisions.py
+index b8dcbd35..8547a92d 100644
+--- a/src/kiro_crew/config/sections_decisions.py
++++ b/src/kiro_crew/config/sections_decisions.py
+@@ -5,6 +5,7 @@ An owner of the :mod:`kiro_crew.config.sections` facade; it never imports the fa
+
+ from __future__ import annotations
+
++import re
+ from dataclasses import dataclass, field
+
+ from kiro_crew.config.fields import _meta, _safe_bool, _safe_int
+@@ -59,6 +60,29 @@ DECISION_MODEL_ROUTE_TIERS: tuple[str, ...] = ("simple", "medium", "complex")
+ DECISION_MODEL_ROUTE_DEFAULT: dict[str, str] = {tier: "" for tier in DECISION_MODEL_ROUTE_TIERS}
+
+
++def validate_worker_routing(value: object) -> dict:
++    """One dashboard write per switch. Empty restores the pre-switch behaviour."""
++    if value == {}:
++        return {}
++    if not isinstance(value, dict) or set(value) != {"backend", "tiers"}:
++        raise ValueError("Expected a worker backend and tier maps")
++    backend, tiers = value["backend"], value["tiers"]
++    if (backend not in ("kas", "codex") or not isinstance(tiers, dict)
++            or backend not in tiers or set(tiers) - {"kas", "codex"}):
++        raise ValueError("Select Kiro or Codex and configure its worker models")
++    for target, pins in tiers.items():
++        if not isinstance(pins, dict) or set(pins) != set(DECISION_MODEL_ROUTE_TIERS):
++            raise ValueError("Each worker backend needs simple, medium and complex")
++        pattern = r"[A-Za-z0-9][A-Za-z0-9._-]*"
++        if target == "codex":
++            pattern += r"\[[a-z][a-z0-9_-]*\]"
++        for pin in pins.values():
++            if (not isinstance(pin, str) or len(pin) > 128 or not re.fullmatch(pattern, pin)
++                    or pin.partition("[")[0].lower() == "auto"):
++                raise ValueError(f"Invalid {target} worker model or effort")
++    return value
++
++
+ def coerce_model_route(raw: object) -> dict[str, str]:
+     """Normalize ``decisions.model_route`` from a hand-edited config.
+
+@@ -304,6 +328,10 @@ class DecisionsConfig:
+             "picked 'Auto (decision model)' -- a manual model choice is never overridden.",
+         ),
+     )
++    worker_routing: dict = field(
++        default_factory=dict,
++        metadata=_meta("Automatic workers", "Worker backend and explicit model.route tiers."),
++    )
+     model_route_derive: bool = field(
+         default=False,
+         metadata=_meta(
+@@ -417,6 +445,8 @@ class DecisionsConfig:
+             # map, since this key cannot widen anything -- every id is still held
+             # against the provider's advertised list at routing time.
+             model_route=coerce_model_route(section.get("model_route")),
++            # Keep malformed values distinguishable from an absent opt-in at dispatch.
++            worker_routing=section.get("worker_routing", {}),
+             # A real bool only: anything else reads as the default, off, so a
+             # hand-edit that fails to parse never turns routing on.
+             model_route_derive=reader.read("model_route_derive", _safe_bool),
+diff --git a/src/kiro_crew/dashboard/handlers/agents.py b/src/kiro_crew/dashboard/handlers/agents.py
+index 1867cfa9..0b011547 100644
+--- a/src/kiro_crew/dashboard/handlers/agents.py
++++ b/src/kiro_crew/dashboard/handlers/agents.py
+@@ -47,6 +47,7 @@ from kiro_crew._facade_compose import compose as _facade_compose
+ from kiro_crew.acp.client import advertised_model_ids, model_is_unusable
+ from kiro_crew.acp_backends import (  # noqa: F401 - selectable_backend_values is a facade name
+     ACP_BACKEND_CLAUDE,
++    ACP_BACKEND_CODEX,
+     ACP_BACKEND_KIRO,
+     ACP_BACKEND_PROMPT_HANDLER_COMMANDS,
+     ACP_BACKENDS_LOCAL_HARNESS_COMMANDS,
+@@ -1429,6 +1430,15 @@ async def api_models(request: web.Request) -> web.Response:
+             status=400,
+         )
+     backend, bundle_route = route
++    if backend == ACP_BACKEND_CODEX and request.query.get("worker") == "1":
++        denied = await _require_owner(request, "models.worker")
++        if denied is not None:
++            return denied
++        # The shared background session follows the orchestrator. Never switch it.
++        rows = await models_cold_probe.codex_worker_models(cfg.agent.sandbox)
++        if not rows:
++            return web.json_response({"error": "No Codex worker models available"}, status=503)
++        return web.json_response(rows)
+     if backend == ACP_BACKEND_CLAUDE:
+         return web.json_response(
+             _cc_models(request, configured_default=_scoped_default(cfg, backend))
+diff --git a/src/kiro_crew/dashboard/handlers/core_config_schema.py b/src/kiro_crew/dashboard/handlers/core_config_schema.py
+index 1e23f67d..1d39b809 100644
+--- a/src/kiro_crew/dashboard/handlers/core_config_schema.py
++++ b/src/kiro_crew/dashboard/handlers/core_config_schema.py
+@@ -71,6 +71,7 @@ from kiro_crew.config.sections import (
+     TITLE_REFRESH_EVERY_TURNS_MAX,
+     validate_strands_env_patch,
+ )
++from kiro_crew.config.sections_decisions import validate_worker_routing
+ from kiro_crew.config.service_sections import ON_BATTERY_MODES
+ from kiro_crew.context_management import RESULT_FILE_MAX_BYTES
+ from kiro_crew.dashboard.handlers.core_config_models import _validate_role_model
+@@ -610,6 +611,7 @@ _EDITABLE_CONFIG: dict[str, dict] = {
+     #
+     # Bounds come from the config section itself, so this write gate and the
+     # load-time clamp in `DecisionsConfig.from_raw` cannot drift.
++    "decisions.worker_routing": {"type": "normalized", "normalize": validate_worker_routing},
+     "decisions.bucket": {
+         "type": "int",
+         "min": DECISION_BUCKET_MIN,
+diff --git a/src/kiro_crew/dashboard/handlers/models_cold_probe.py b/src/kiro_crew/dashboard/handlers/models_cold_probe.py
+index e06434ca..1b99b234 100644
+--- a/src/kiro_crew/dashboard/handlers/models_cold_probe.py
++++ b/src/kiro_crew/dashboard/handlers/models_cold_probe.py
+@@ -96,3 +96,21 @@ async def _probe(state: Any) -> None:
+     except Exception:  # noqa: BLE001 - the list is recorded either way
+         logger.debug("cold model probe: background handle did not close", exc_info=True)
+     state.broadcast_ws(MODELS_CHANGED_EVENT, {})
++
++
++async def codex_worker_models(sandbox: str) -> list[dict[str, str]]:
++    """One prompt-free ACP probe, requested explicitly from the worker picker."""
++    from kiro_crew.acp.runtime import AcpRuntime
++    from kiro_crew.acp_backends import ACP_BACKEND_CODEX
++    from kiro_crew.model_registry import live_advertised_model_rows
++
++    runtime = AcpRuntime(acp_backend=ACP_BACKEND_CODEX, sandbox_mode=sandbox, expect_mcp_reports=False)
++    try:
++        async with asyncio.timeout(30):
++            await runtime.spawn()
++            return live_advertised_model_rows(await runtime.probe_advertised_models(force=True))
++    except Exception:
++        logger.warning("Cannot load Codex worker models", exc_info=True)
++        return []
++    finally:
++        await runtime.kill()
+diff --git a/src/kiro_crew/dashboard/messaging_api/spawn.py b/src/kiro_crew/dashboard/messaging_api/spawn.py
+index 1b508e0e..7c79e1c9 100644
+--- a/src/kiro_crew/dashboard/messaging_api/spawn.py
++++ b/src/kiro_crew/dashboard/messaging_api/spawn.py
+@@ -614,17 +614,6 @@ async def api_spawn(request: web.Request) -> web.Response:
+     task = (cleaned.get("task") or "").strip()
+     if not task:
+         return web.json_response({"error": "task is required"}, status=400)
+-    requested_backend = cleaned.get("backend") or _inherited_backend_name(
+-        asked_parent, member=bool(cleaned.get("crew") or cleaned.get("target_member"))
+-    )
+-    backend, failover_from, backend_refusal = await _requested_backend(requested_backend)
+-    if backend_refusal is not None:
+-        return backend_refusal
+-    # The name of the backend the run starts on, as the request spells it.
+-    ran_on = _backend_name(backend) if backend is not None else None
+-    model_refusal = _qualified_model_refusal(request, cleaned.get("model") or "", backend, ran_on)
+-    if model_refusal is not None:
+-        return model_refusal
+     parent_session = body.get("parent_session", "")
+     if not isinstance(parent_session, str):
+         return web.json_response(
+@@ -777,6 +766,36 @@ async def api_spawn(request: web.Request) -> web.Response:
+     cwd = cleaned.get("cwd") or ""
+     model = cleaned.get("model") or ""
+     reasoning_effort = cleaned.get("reasoning_effort") or ""
++    # Snapshot before inheriting the parent pick. Only the host supplies this
++    # value, and the admission queue keeps it alongside the chosen backend.
++    worker_models = None
++    requested_backend = cleaned.get("backend")
++    if (parent_session and not (crew or keep or requested_backend or model or reasoning_effort
++                                or cleaned.get("light"))
++            and (agent or admitted_execution.selection_kind == "template")):
++        from kiro_crew.config.sections_decisions import validate_worker_routing
++
++        cfg = await asyncio.to_thread(KiroCrewConfig.load)
++        try:
++            route = validate_worker_routing(cfg.decisions.worker_routing)
++        except ValueError as exc:
++            return web.json_response({"error": str(exc)}, status=409)
++        if route:
++            if cfg.agent.role_models.get("subagent") or cfg.agent.role_efforts.get("subagent"):
++                return web.json_response({"error": "Conflicting subagent role pin"}, status=409)
++            requested_backend = route["backend"]
++            worker_models = dict(route["tiers"][requested_backend])
++    requested_backend = requested_backend or _inherited_backend_name(asked_parent, member=bool(crew))
++    backend, failover_from, backend_refusal = await _requested_backend(requested_backend)
++    if backend_refusal is not None:
++        return backend_refusal
++    if worker_models and (failover_from or backend != requested_backend):
++        return web.json_response({"error": "Worker backend unavailable. Failover refused."}, status=409)
++    # The name of the backend the run starts on, as the request spells it.
++    ran_on = _backend_name(backend) if backend is not None else None
++    model_refusal = _qualified_model_refusal(request, cleaned.get("model") or "", backend, ran_on)
++    if model_refusal is not None:
++        return model_refusal
+     model, reasoning_effort, light_note, light_warning = await _light_tier_pins(
+         cleaned,
+         model,
+@@ -870,6 +889,7 @@ async def api_spawn(request: web.Request) -> web.Response:
+             # Only on a hop, so a spawn that did not fail over passes exactly
+             # what it did before.
+             **({"failover_from": failover_from} if failover_from else {}),
++            **({"worker_models": worker_models} if worker_models else {}),
+             label=str(cleaned.get("label") or ""),
+             approval_mode=approval_mode or None,
+             silent=silent,
+diff --git a/src/kiro_crew/decisions/points/model_route.py b/src/kiro_crew/decisions/points/model_route.py
+index 0538c38a..b6289bab 100644
+--- a/src/kiro_crew/decisions/points/model_route.py
++++ b/src/kiro_crew/decisions/points/model_route.py
+@@ -676,6 +676,7 @@ async def routed_model(
+     track: bool = True,
+     rate_of: Callable[[str], float | None] | None = None,
+     scopes: Sequence[str] = (),
++    worker_models: Mapping[str, str] | None = None,
+ ) -> dict[str, Any] | None:
+     """The model this turn should run on, or ``None`` to leave it alone.
+
+@@ -714,7 +715,7 @@ async def routed_model(
+     # an owner which tier their turns land in, which is how they decide what to pin.
+     derive = derive_enabled(config)
+     mapping, derived_tiers = effective_tier_models(
+-        tier_models(config),
++        worker_models if worker_models is not None else tier_models(config),
+         advertised=advertised,
+         baseline_model=current_model,
+         derive=derive,
+@@ -1002,6 +1003,7 @@ async def routed_spawn_model(
+     run_id: str = "",
+     config: Any | None = None,
+     rate_of: Callable[[str], float | None] | None = None,
++    worker_models: Mapping[str, str] | None = None,
+ ) -> tuple[str, str]:
+     """``(model, tier)`` for an UNPINNED sub-agent start, or ``("", "")`` to leave it.
+
+@@ -1032,6 +1034,7 @@ async def routed_spawn_model(
+         # same category -- checked by the gate against the very keystone read that
+         # authorizes the endpoint.
+         scopes=SPAWN_SCOPES,
++        worker_models=worker_models,
+     )
+     if not routed:
+         return "", ""
+diff --git a/src/kiro_crew/subagent_manager/admission/gate.py b/src/kiro_crew/subagent_manager/admission/gate.py
+index 3ffab7c1..6617d225 100644
+--- a/src/kiro_crew/subagent_manager/admission/gate.py
++++ b/src/kiro_crew/subagent_manager/admission/gate.py
+@@ -120,6 +120,7 @@ class _GateMixin(ManagerComponent):
+         delegation: dict[str, str] | None = None,
+         backend: str | None = None,
+         failover_from: str | None = None,
++        worker_models: dict[str, str] | None = None,
+         label: str = "",
+         _execution_context: dict | None = None,
+         _parent_spawn_policy: "ParentSpawnPolicy | None" = None,
+@@ -751,6 +752,7 @@ class _GateMixin(ManagerComponent):
+             "backend": backend,
+             # Same reason: a queued row would otherwise lose the hop it reports.
+             "failover_from": failover_from,
++            "worker_models": worker_models,
+             # Same reason: a queued row would otherwise start under its task text.
+             "label": label,
+             "allowed_tools": allowed_tools,
+@@ -1085,6 +1087,7 @@ class _GateMixin(ManagerComponent):
+             "reasoning_effort": reasoning_effort or "",
+             "backend": backend,
+             "failover_from": failover_from,
++            "worker_models": worker_models,
+             "allowed_tools": list(allowed_tools) if allowed_tools else [],
+             "bare": bare,
+             "keep": keep,
+diff --git a/src/kiro_crew/subagent_manager/run_turn.py b/src/kiro_crew/subagent_manager/run_turn.py
+index 41db9727..2e08fb14 100644
+--- a/src/kiro_crew/subagent_manager/run_turn.py
++++ b/src/kiro_crew/subagent_manager/run_turn.py
+@@ -527,6 +527,11 @@ async def _run_inner_impl(
+         len(full_message),
+     )
+
++    specialist = bool(info.worker_models and (info.agent or "").startswith("aidlc-"))
++    codex_specialist = specialist and info.backend == "codex"
++    if codex_specialist and "[AGENT SYSTEM PROMPT]" not in full_message:
++        raise RuntimeError("Missing Codex specialist profile")
++    successful_tool = False
+     result_text = ""
+     # Text streamed since the run's last tool call: the final segment the
+     # leaked-tool-call check reads at the end (see ``leaked_tool_call``).
+@@ -573,7 +578,7 @@ async def _run_inner_impl(
+     # kiro-cli subagent (whose harness runs the field) gets none from Crew.
+     # On such a backend PreToolUse hooks gate each permission request below;
+     # the KAS projection turns every call they cover into one.
+-    _spec = await turn_spec_hooks(client, agent)
++    _spec = await turn_spec_hooks(client, agent, **({"worker": True} if codex_specialist else {}))
+     if _spec.lost:
+         # Once per run, for the operator. Not in the result, which callers may
+         # parse. The log counts the keys and does not name them, so no spec text
+@@ -598,6 +603,8 @@ async def _run_inner_impl(
+     )
+     from kiro_crew.prompt_segments import prepend_injected
+
++    if codex_specialist and f"AI-DLC worker {info.id} bound" not in _hook_prefix:
++        raise RuntimeError("AI-DLC did not confirm the Codex worker binding. Check project hook consent.")
+     full_message = prepend_injected(_hook_prefix, full_message)
+     # The run's permission ladder. Imported here because this body runs on
+     # the facade's globals (bind_component_globals), not this module's.
+@@ -748,7 +755,7 @@ async def _run_inner_impl(
+         # fallback branch. State is per-run (this closure), matching
+         # "a slot/session-scoped equivalent" — the sticky marker for the
+         # session lives on the provider via TURN_FALLBACK_ATTR.
+-        _fb_state = FallbackState(configured_fallback_chain())
++        _fb_state = FallbackState(() if info.worker_models else configured_fallback_chain())
+         # Every replay of the original prompt goes out through this, so a fallback
+         # swap below is stated in its [ACTIVE MODEL] line rather than the model the
+         # prompt was built on. A continuation prompt carries no such line.
+@@ -799,6 +806,10 @@ async def _run_inner_impl(
+                 # The completion that ends this prompt, if the stream sent one.
+                 _ended: LLMEvent | None = None
+                 _prompt = _active_line.current() if msg is full_message else msg
++                if info.worker_models:
++                    from kiro_crew.subagent_parts.model_choice import verify_worker_choice
++
++                    verify_worker_choice(info, client)
+                 stream = (
+                     client.stream(_prompt)
+                     if prompt_timeout is None
+@@ -1117,6 +1128,11 @@ async def _run_inner_impl(
+         # one.
+         if not event.runtime_global:
+             await self._manager._touch_activity(info)
++        if info.worker_models and (
++            event.kind == EVENT_MODEL_FALLBACK
++            or getattr(event.harness_notice, "title", "") == "Model rerouted"
++        ):
++            raise RuntimeError("Provider changed the selected worker model")
+         if event.kind == EVENT_TEXT_CHUNK:
+             # The CC/raw provider only learns its served model once the
+             # backend answers the first turn — by the first text chunk that
+@@ -1421,6 +1437,8 @@ async def _run_inner_impl(
+             _terminal = bool(getattr(event, "tool_final", False)) or (
+                 getattr(event, "tool_status", None) in TERMINAL_TOOL_STATUSES
+             )
++            if _terminal and not event.runtime_global and event.tool_status == "completed":
++                successful_tool = True
+             if self._manager.hook_store is not None and _terminal:
+                 try:
+                     _tool_name = _pending_tools.pop(event.tool_call_id, "")
+@@ -1588,6 +1606,14 @@ async def _run_inner_impl(
+         _base = info.result.strip() or "_No response._"
+         info.result = f"{_base}\n\n{EMPTY_TURN_NOTICE_AFTER_WORK}"
+         _finished_text = info.result
++    if info.worker_models and _stop.is_success:
++        from kiro_crew.subagent_parts.model_choice import verify_worker_choice
++
++        verify_worker_choice(info, client)
++        if (_complete_event is None or _no_reply or info.partial or info.leaked_tool_call
++                or _engine_model and _engine_model != info.routed_model
++                or specialist and not successful_tool):
++            info.error = info.error or "Incomplete worker result or missing specialist tool evidence"
+     evict_completed_agents(self._manager._agents)
+
+     _persist_usage_row(_complete_event)
+diff --git a/src/kiro_crew/subagent_manager/turn_session.py b/src/kiro_crew/subagent_manager/turn_session.py
+index 8368d4dd..1c376fe4 100644
+--- a/src/kiro_crew/subagent_manager/turn_session.py
++++ b/src/kiro_crew/subagent_manager/turn_session.py
+@@ -559,6 +559,7 @@ async def persist_spawn_records(
+                 # What a continuation after a restart keeps: the caller's own
+                 # pin, not ``requested_model`` (which also holds a role pin or
+                 # a routed tier), and the effort.
++                **({"worker_tier": info.routed_tier} if info.worker_models else {}),
+                 pinned_model=info.model,
+                 reasoning_effort=info.reasoning_effort,
+             )
+diff --git a/src/kiro_crew/subagent_parts/admission_surface.py b/src/kiro_crew/subagent_parts/admission_surface.py
+index be037763..a771b785 100644
+--- a/src/kiro_crew/subagent_parts/admission_surface.py
++++ b/src/kiro_crew/subagent_parts/admission_surface.py
+@@ -301,6 +301,7 @@ def spawn(
+     delegation: dict[str, str] | None = None,
+     backend: str | None = None,
+     failover_from: str | None = None,
++    worker_models: dict[str, str] | None = None,
+     label: str = "",
+     _execution_context: dict | None = None,
+     _parent_spawn_policy: "ParentSpawnPolicy | None" = None,
+@@ -349,6 +350,7 @@ def spawn(
+         delegation=delegation,
+         backend=backend,
+         failover_from=failover_from,
++        worker_models=worker_models,
+         label=label,
+         _execution_context=_execution_context,
+         _parent_spawn_policy=_parent_spawn_policy,
+diff --git a/src/kiro_crew/subagent_parts/model_choice.py b/src/kiro_crew/subagent_parts/model_choice.py
+index 4f0e41c8..af7be629 100644
+--- a/src/kiro_crew/subagent_parts/model_choice.py
++++ b/src/kiro_crew/subagent_parts/model_choice.py
+@@ -101,6 +101,22 @@ async def _route_unpinned_start(info: "SubagentInfo", kind: str, sessions: Any)
+     ``info.routed_tier``; ``routed_model`` stays ``""`` when the tier keeps the
+     inherited model.
+     """
++    if info.worker_models is not None:
++        if info.routed_tier:
++            return  # same run resuming with the original choice
++        from kiro_crew.decisions.points import model_route
++        from kiro_crew.model_registry import split_effort_suffix
++
++        chosen, tier = await model_route.routed_spawn_model(
++            info.task, session_key=info.parent_session_key, run_id=info.id,
++            worker_models=info.worker_models,
++        )
++        if not chosen or info.worker_models.get(tier) != chosen:
++            raise RuntimeError("No Jev worker tier. Check model.route, derive and tool_args consent.")
++        info.routed_tier, info.routed_model = tier, chosen
++        if info.backend == "codex":
++            _, info.reasoning_effort = split_effort_suffix(chosen)
++        return
+     if (
+         info.routed_tier
+         or info.model
+@@ -146,6 +162,24 @@ async def _route_unpinned_start(info: "SubagentInfo", kind: str, sessions: Any)
+         info.routed_model = chosen
+
+
++def verify_worker_choice(info: SubagentInfo, provider: Any) -> None:
++    """Check the dedicated session, including both native Codex option ACKs."""
++    from kiro_crew.agent_sdk.drivers.acp import provider_label
++    from kiro_crew.model_registry import split_effort_suffix
++
++    chosen = info.routed_model
++    if (provider_label(provider) != info.backend or not provider.session_id
++            or provider.model_pin_refused or provider.model_pin_partial
++            or not chosen or provider.served_model != chosen):
++        raise RuntimeError(f"Worker session did not confirm {info.backend} / {chosen}")
++    if info.backend == "codex":
++        options = {o["id"]: o.get("currentValue") for o in provider.client.acp_config_options}
++        base, effort = split_effort_suffix(chosen)
++        if (not effort or options.get("model") != base or options.get("reasoning_effort") != effort
++                or not any(m.get("modelId") == chosen for m in provider.available_models())):
++            raise RuntimeError(f"Codex did not confirm the requested model and effort: {chosen}")
++
++
+ def _spawn_effective_model(
+     model: str, agent: str, *, crew_agent: str | None = None, backend: str | None = None
+ ) -> str | None:
+diff --git a/src/kiro_crew/subagent_parts/run_record.py b/src/kiro_crew/subagent_parts/run_record.py
+index 3757f1e3..ccbeb56a 100644
+--- a/src/kiro_crew/subagent_parts/run_record.py
++++ b/src/kiro_crew/subagent_parts/run_record.py
+@@ -484,6 +484,7 @@ class SubagentInfo:
+     # run on ``backend`` instead; ``None`` when no hop happened. Informational:
+     # ``spawn_status`` and ``spawn_list`` show it, nothing decides on it.
+     failover_from: str | None = None
++    worker_models: dict[str, str] | None = None
+     allowed_tools: list[str] = field(default_factory=list)
+     bare: bool = False
+     # Continuable conversations (spawn_run keep=True / spawn_continue):
+diff --git a/test/test_claude_harness_notices.py b/test/test_claude_harness_notices.py
+index 2e2d7be2..ec6b4ced 100644
+--- a/test/test_claude_harness_notices.py
++++ b/test/test_claude_harness_notices.py
+@@ -52,6 +52,7 @@ from kiro_crew.acp.types import (
+ )
+ from kiro_crew.agent_sdk.backends import (
+     ACP_BACKEND_CLAUDE,
++    ACP_BACKEND_CODEX,
+     ACP_BACKEND_KIRO,
+     ACP_BACKEND_OPENCODE,
+     ACP_BACKENDS_HARNESS_NOTICES,
+@@ -155,8 +156,8 @@ def _mode_names(events: list[AcpEvent]) -> list[str]:
+ # ── 1. The capability ──────────────────────────────────────────────────────────
+
+
+-def test_claude_alone_declares_session_notices() -> None:
+-    assert ACP_BACKENDS_HARNESS_NOTICES == frozenset({ACP_BACKEND_CLAUDE})
++def test_claude_and_codex_declare_session_notices() -> None:
++    assert ACP_BACKENDS_HARNESS_NOTICES == frozenset({ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX})
+     assert CLAUDE_CLIENT_CAPABILITIES["session"] == {"compaction": {}, "notices": {}}
+     params = _client()._initialize_params()
+     assert params["clientCapabilities"]["session"]["notices"] == {}
+diff --git a/test/test_codex_compaction.py b/test/test_codex_compaction.py
+index dbfbaf1f..cade10d7 100644
+--- a/test/test_codex_compaction.py
++++ b/test/test_codex_compaction.py
+@@ -1068,7 +1068,7 @@ def test_native_compaction_is_advertised_only_where_translated() -> None:
+         # Claude also presents the adapter's notices; codex declares compaction alone.
+         expected = {
+             ACP_BACKEND_CLAUDE: {"compaction": {}, "notices": {}},
+-            ACP_BACKEND_CODEX: {"compaction": {}},
++            ACP_BACKEND_CODEX: {"compaction": {}, "notices": {}},
+         }[backend]
+         assert capabilities["session"] == expected
+         assert (
+@@ -1079,7 +1079,7 @@ def test_native_compaction_is_advertised_only_where_translated() -> None:
+         assert client_capabilities_for(backend) is ACP_CLIENT_CAPABILITIES
+     # The harness's dict also carries ``subagents`` (codex_subagent_wire), so it is
+     # not the AcpClient row; it opts into the same compaction frames.
+-    assert CodexHarness.client_capabilities.fget(None)["session"] == {"compaction": {}}
++    assert CodexHarness.client_capabilities.fget(None)["session"] == {"compaction": {}, "notices": {}}
+     assert "session" not in KiroHarness.client_capabilities.fget(None)
+
+
+diff --git a/test/test_codex_native_subagent_cards.py b/test/test_codex_native_subagent_cards.py
+index 61e620dc..7ef8bcd5 100644
+--- a/test/test_codex_native_subagent_cards.py
++++ b/test/test_codex_native_subagent_cards.py
+@@ -128,7 +128,7 @@ def test_codex_declares_native_subagent_sessions() -> None:
+     caps = CodexHarness().client_capabilities
+     assert caps["subagents"] == {}
+     # It also opts into native compaction frames (test_codex_compaction).
+-    assert caps["session"] == {"compaction": {}}
++    assert caps["session"] == {"compaction": {}, "notices": {}}
+     # Everything else is the shared declaration, unchanged.
+     rest = {k: v for k, v in caps.items() if k not in ("subagents", "session")}
+     assert rest == ACP_CLIENT_CAPABILITIES
+diff --git a/test/test_codex_observer_spec_hooks.py b/test/test_codex_observer_spec_hooks.py
+index 1e885caf..21307a99 100644
+--- a/test/test_codex_observer_spec_hooks.py
++++ b/test/test_codex_observer_spec_hooks.py
+@@ -770,3 +770,20 @@ def test_an_unreadable_spec_leaves_a_codex_subagent_turn_ungated(agents_dir):
+     (agents_dir / "a1.json").write_text("{not json", encoding="utf-8")
+     spec = asyncio.run(spec_hooks.turn_spec_hooks(_client(), "a1"))
+     assert spec == spec_hooks.TurnSpecHooks([], None, False, False)
++
++
++def test_worker_observer_uses_only_consented_project_hooks(tmp_path, agents_dir, monkeypatch):
++    from kiro_crew import project_hooks_consent
++
++    folder = tmp_path / "workspace"
++    agents = folder / ".kiro" / "agents"
++    agents.mkdir(parents=True)
++    name = "aidlc-developer-agent"
++    _write_spec(agents, name, _ALL_EVENTS)
++    client = _client(str(folder))
++    monkeypatch.setattr(project_hooks_consent, "hooks_enabled", lambda path: (False, "crew"))
++    assert not asyncio.run(spec_hooks.turn_spec_hooks(client, name, worker=True)).hooks
++    monkeypatch.setattr(project_hooks_consent, "hooks_enabled", lambda path: (True, "crew"))
++    assert not asyncio.run(spec_hooks.turn_spec_hooks(client, name)).hooks
++    observed = asyncio.run(spec_hooks.turn_spec_hooks(client, name, worker=True))
++    assert {h.command for h in observed.hooks} == {"spawn.sh", "prompt.sh", "post.sh", "stop.sh"}
+diff --git a/test/test_decisions_config.py b/test/test_decisions_config.py
+index 18fbbc5f..608e1720 100644
+--- a/test/test_decisions_config.py
++++ b/test/test_decisions_config.py
+@@ -53,6 +53,7 @@ class TestDefaults:
+             "history_budget_chars",
+             "model_route",
+             "model_route_derive",
++            "worker_routing",
+             "nudge_wake",
+             "provider",
+         }
+@@ -153,6 +154,7 @@ class TestMigrationFromThePreviewSpelling:
+             "history_budget_chars",
+             "model_route",
+             "model_route_derive",
++            "worker_routing",
+             "nudge_wake",
+             "provider",
+         }
+diff --git a/test/test_decisions_config_api.py b/test/test_decisions_config_api.py
+index 24af9ec6..db89bed6 100644
+--- a/test/test_decisions_config_api.py
++++ b/test/test_decisions_config_api.py
+@@ -279,3 +279,29 @@ class TestGet:
+             await _patch(client, "decisions.bucket", 25)
+             body = await (await client.get("/api/config/kirocrew")).json()
+         assert body["decisions"]["bucket"] == 25
++
++
++@pytest.mark.asyncio
++async def test_worker_pins_roundtrip_without_changing_parent(config_file):
++    from kiro_crew.config.loader import KiroCrewConfig
++
++    kas = dict.fromkeys(("simple", "medium", "complex"), "kas-mini")
++    codex = {"simple": "mini[low]", "medium": "standard[medium]", "complex": "large[high]"}
++    tiers = {"kas": kas, "codex": codex}
++    path = "decisions.worker_routing"
++    before = KiroCrewConfig.load().agent
++    async with TestClient(TestServer(_app())) as client:
++        for backend in ("kas", "codex", "kas"):
++            value = {"backend": backend, "tiers": tiers}
++            assert (await _patch(client, path, value)).status == 200
++            cfg = KiroCrewConfig.load()
++            assert cfg.decisions.worker_routing == value
++            body = await (await client.get("/api/config/kirocrew")).json()
++            assert body["decisions"]["worker_routing"] == value
++            assert cfg.agent == before
++        for invalid in ({}, kas, {**codex, "simple": "auto[low]"}):
++            bad = {"backend": "codex", "tiers": {"codex": invalid}}
++            assert (await _patch(client, path, bad)).status == 400
++            assert _stored(config_file)["worker_routing"] == value
++        assert (await _patch(client, path, {})).status == 200
++        assert KiroCrewConfig.load().decisions.worker_routing == {}
+diff --git a/test/test_decisions_model_route_derived.py b/test/test_decisions_model_route_derived.py
+index 4f066833..5c9b28d1 100644
+--- a/test/test_decisions_model_route_derived.py
++++ b/test/test_decisions_model_route_derived.py
+@@ -824,8 +824,10 @@ from test_kas_mode_binding import mode_stub, crew_agent, _fast_no_report_ceiling
+
+
+ @pytest.mark.asyncio
++@pytest.mark.usefixtures("healthy_host_memory")
++@pytest.mark.parametrize("switched", [False, True])
+ async def test_named_routed_worker_reaches_kas_peer(
+-    mode_stub, crew_agent, answers, catalog_rates, no_role_pin, tmp_path, monkeypatch
++    mode_stub, crew_agent, answers, catalog_rates, no_role_pin, tmp_path, monkeypatch, switched
+ ):
+     from unittest.mock import AsyncMock, MagicMock, patch
+     from test_subagent import _mock_ctx_builder_auto_spawn, _mock_sessions
+@@ -853,6 +855,8 @@ async def test_named_routed_worker_reaches_kas_peer(
+         state.setdefault("order", []).append(method)
+         state["prompt"] = params.get("prompt")
+         record()
++        send({"jsonrpc":"2.0", "method":"session/update", "params":{"sessionId":"kas-mode-session",
++             "update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Done"}}}})
+         send({"jsonrpc":"2.0", "id":mid, "result":{"stopReason":"end_turn"}})
+     elif method == "session/set_mode":''')
+     script.write_text(stub)
+@@ -861,7 +865,11 @@ async def test_named_routed_worker_reaches_kas_peer(
+     sessions.get_provider = MagicMock(return_value=_Provider())
+     runtime = AcpRuntime(work_dir=tmp_path / "ws", agent="kirocrew", sandbox_mode="off", acp_backend=ACP_BACKEND_KAS)
+     await runtime.spawn()
+-    provider = MagicMock()
++    from kiro_crew.providers.acp import AcpProvider
++    provider = MagicMock(spec=AcpProvider)
++    provider.client.backend = ACP_BACKEND_KAS
++    provider.session_id = "kas-mode-session"
++    provider.model_pin_refused = provider.model_pin_partial = ""
+     provider.context_usage_pct = lambda: 0.0
+
+     async def create(_key, *, agent, model, **kwargs):
+@@ -877,6 +885,9 @@ async def test_named_routed_worker_reaches_kas_peer(
+     ctx.build_message.return_value = ("Rename the local variable", None)
+     manager = SubagentManager(sessions=sessions, ctx_builder=ctx)
+     info = SubagentInfo(execution_context=execution_for_store(""), id="routed01", task="Rename the local variable", agent="kirocrew", parent_session_key="chat-parent")
++    if switched:
++        info.backend = ACP_BACKEND_KAS
++        info.worker_models = {"simple": "fake-mini", "medium": "fake-standard", "complex": "fake-frontier"}
+     manager._log_spawned(info)
+     try:
+         with patch("kiro_crew.subagent.Stats"), patch("kiro_crew.subagent.sel"):
+@@ -895,3 +906,92 @@ async def test_named_routed_worker_reaches_kas_peer(
+     assert not info.error
+     assert info.resolved_model == "fake-mini"
+     assert single_completion_meta(agent_id=info.id, outcome="ok", agent_name=info.agent, resolved_model=info.resolved_model)["resolvedModel"] == "fake-mini"
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("backend,tier,agent,fault", [
++    (b, t, a, "") for b in ("kas", "codex") for t in ("simple", "medium", "complex")
++    for a in ("aidlc-developer-agent", "aidlc-architecture-reviewer-agent")
++] + [("codex", "simple", "aidlc-developer-agent", f) for f in ("unbound", "reroute", "no-tools", "cut")])
++async def test_worker_choice_reaches_child_only(answers, no_role_pin, backend, tier, agent, fault):
++    from unittest.mock import AsyncMock, MagicMock, patch
++
++    from test_subagent import _mock_ctx_builder_auto_spawn, _mock_sessions
++
++    from kiro_crew.acp.types import AcpEvent
++    from kiro_crew.execution_context import execution_for_store
++    from kiro_crew.providers.acp import AcpProvider
++    from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, EVENT_TOOL_RESULT
++    from kiro_crew.subagent import SubagentManager
++    from kiro_crew.subagent_parts.model_choice import verify_worker_choice
++
++    pins = {"simple": "mini[low]", "medium": "standard[medium]", "complex": "large[high]"}
++    if backend == "kas":
++        pins = {k: "kas-" + k for k in pins}
++    model, _, effort = pins[tier].rstrip("]").partition("[")
++    oracle = answers(tier, _config(derive=True))
++    info = _info(execution_context=execution_for_store(""), id="0123456789abcdef",
++                 agent=agent, backend=backend, worker_models=pins)
++    provider = MagicMock(spec=AcpProvider)
++    provider.client.backend = backend
++    provider.session_id = "child"
++    provider.model_pin_refused = provider.model_pin_partial = ""
++    provider.served_model = pins[tier]
++    provider.context_usage_pct.return_value = 0.0
++    provider.available_models.return_value = [{"modelId": pins[tier]}]
++    provider.client.acp_config_options = [
++        {"id": "model", "currentValue": model}, {"id": "reasoning_effort", "currentValue": effort},
++    ]
++
++    async def stream(*args, **kwargs):
++        if fault == "reroute":
++            from kiro_crew.acp.harness_notices import HarnessNotice
++            yield AcpEvent(kind="harness_notice", harness_notice=HarnessNotice(kind="notice", title="Model rerouted"))
++        if fault != "no-tools":
++            yield AcpEvent(kind=EVENT_TOOL_RESULT, tool_status="completed", tool_call_id="read")
++        yield AcpEvent(kind=EVENT_TEXT_CHUNK, text="Reviewed the brief.")
++        if fault == "cut":
++            return
++        yield AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
++
++    provider.stream = MagicMock(side_effect=stream)
++    sessions = _mock_sessions()
++    sessions.get_or_create = AsyncMock(return_value=(provider, True, False))
++    ctx = _mock_ctx_builder_auto_spawn()
++    ctx.build_message.return_value = ("[AGENT SYSTEM PROMPT] " + agent, None)
++    manager = SubagentManager(sessions=sessions, ctx_builder=ctx)
++    manager._log_spawned(info)
++    with (
++        patch("kiro_crew.subagent.Stats"), patch("kiro_crew.subagent.sel"),
++        patch("kiro_crew.subagent_manager.turn_session.fire_prompt_hooks",
++              return_value="" if fault == "unbound" else f"AI-DLC worker {info.id} bound"),
++    ):
++        if fault in ("unbound", "reroute"):
++            with pytest.raises(RuntimeError, match="binding|changed"):
++                await manager._run_inner(info, "subagent:" + info.id)
++            if fault == "unbound":
++                provider.stream.assert_not_called()
++            return
++        await manager._run_inner(info, "subagent:" + info.id)
++    if fault:
++        assert info.error and not info._ending_claimed
++        return
++    assert not info.error and oracle.asked == 1
++    assert info.resolved_model == info.requested_model == pins[tier]
++    assert info.routed_tier == tier and info.result == "Reviewed the brief."
++    kw = sessions.get_or_create.call_args.kwargs
++    assert (kw["agent"], kw["backend_override"], kw["model"]) == (agent, backend, pins[tier])
++    assert kw.get("reasoning_effort_override", "") == effort
++    if backend == "codex":
++        provider.client.acp_config_options.pop()
++        with pytest.raises(RuntimeError, match="effort"):
++            verify_worker_choice(info, provider)
++    provider.client.backend = "wrong"
++    with pytest.raises(RuntimeError, match="confirm"):
++        verify_worker_choice(info, provider)
++
++
++def test_worker_never_inherits_on_missing_jev_decision(answers):
++    answers("simple", _config(derive=False))
++    with pytest.raises(RuntimeError, match="Jev worker tier"):
++        _start(_info(backend="codex", worker_models={"simple": "mini[low]"}))
+diff --git a/test/test_models_cold_probe.py b/test/test_models_cold_probe.py
+index 55110934..d7ef15fb 100644
+--- a/test/test_models_cold_probe.py
++++ b/test/test_models_cold_probe.py
+@@ -131,3 +131,32 @@ def test_warm_advertised_list_starts_no_probe(monkeypatch) -> None:
+     rows = agents._advertised_backend_models(SimpleNamespace(app={"state": object()}), "codex")
+     assert [r["model_name"] for r in rows] == ["auto", "gpt-x"]
+     assert calls == []
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("fails", [True, False])
++async def test_codex_worker_catalog_on_a_kas_gateway(monkeypatch, fails):
++    import json
++    from kiro_crew.acp import runtime
++    from kiro_crew.dashboard.handlers import agents
++
++    cfg = agents.KiroCrewConfig.load()
++    cfg.agent.acp_backend = "kas"
++    monkeypatch.setattr(agents.KiroCrewConfig, "load", lambda: cfg)
++    monkeypatch.setattr(agents, "_require_owner", AsyncMock(return_value=None))
++    factory = MagicMock()
++    monkeypatch.setattr(runtime, "AcpRuntime", factory)
++    child = factory.return_value
++    child.spawn = AsyncMock()
++    child.kill = AsyncMock()
++    child.probe_advertised_models = AsyncMock(
++        side_effect=RuntimeError("offline") if fails else None,
++        return_value=[{"modelId": "mini[high]", "name": "Mini"}],
++    )
++    request = SimpleNamespace(query={"backend": "codex", "worker": "1"})
++    response = await agents.api_models(request)
++    assert response.status == (503 if fails else 200), response.text
++    if not fails:
++        assert json.loads(response.text)[0]["model_name"] == "mini[high]"
++    child.kill.assert_awaited_once()
++    assert factory.call_args.kwargs["acp_backend"] == "codex" and cfg.agent.acp_backend == "kas"
+diff --git a/test/test_spawn_backend.py b/test/test_spawn_backend.py
+index 93b39910..ea9a81a2 100644
+--- a/test/test_spawn_backend.py
++++ b/test/test_spawn_backend.py
+@@ -334,6 +334,40 @@ class TestTheParentsCreatedHarnessIsInherited:
+         assert response.status == 200, response.text
+         return mgr
+
++    @pytest.mark.asyncio
++    async def test_worker_switch_snapshots_child_only(self, selectable, monkeypatch):
++        from dataclasses import replace
++        from kiro_crew import members
++        from kiro_crew.agent_sdk import backend_install
++        from kiro_crew.config import KiroCrewConfig
++        from kiro_crew.dashboard.handlers.messaging import api_spawn
++
++        cfg = KiroCrewConfig.load()
++        cfg.agent.acp_backend = "kas"
++        monkeypatch.setattr(KiroCrewConfig, "load", lambda: cfg)
++
++        probe = backend_install.probe_backend
++        monkeypatch.setattr(backend_install, "probe_backend", lambda b: replace(probe(b), restart_required=False))
++        members.note_session_backend_pick("w", "kas")
++        for backend, pin in (("codex", "mini[high]"), ("kas", "kas-mini")):
++            pins = dict.fromkeys(("simple", "medium", "complex"), pin)
++            cfg.decisions.worker_routing = {"backend": backend, "tiers": {backend: pins}}
++            manager = await self._spawn(monkeypatch, {"agent": "aidlc-developer-agent"})
++            args = manager.spawn.call_args.kwargs
++            assert args["backend"] == backend and args["worker_models"] == pins
++            assert args["worker_models"] is not pins
++            assert cfg.agent.acp_backend == "kas"
++        explicit = await self._spawn(monkeypatch, {"backend": "codex"})
++        assert "worker_models" not in explicit.spawn.call_args.kwargs
++        # The fixture now reports KAS needs restart and offers Codex as a fallback.
++        monkeypatch.setattr(backend_install, "probe_backend", probe)
++        cfg.agent.acp_failover = {"enabled": True, "chain": ["kas", "codex"]}
++        req, mgr = _request({"task": "x", "parent_session": "dashboard:w", "agent": "aidlc-developer-agent"})
++        req.app["state"]._slots = {}
++        req.app["state"].sessions = SimpleNamespace(get_agent_selection=lambda key: ("template", ""))
++        assert (await api_spawn(req)).status == 409
++        mgr.spawn.assert_not_called()
++
+     @pytest.mark.asyncio
+     async def test_a_child_with_no_backend_starts_on_the_parents_pick(
+         self, selectable, monkeypatch
+@@ -606,8 +640,9 @@ class TestManager:
+     async def test_spawn_records_the_backend_on_the_run(self):
+         mgr = _mgr()
+         mgr._run = AsyncMock()  # type: ignore[method-assign]
+-        info = mgr.spawn("do the thing", backend="codex")
+-        assert info is not None and info.backend == "codex"
++        pins = dict.fromkeys(("simple", "medium", "complex"), "mini[low]")
++        info = mgr.spawn("do the thing", backend="codex", worker_models=pins)
++        assert info is not None and info.backend == "codex" and info.worker_models == pins
+
+     @pytest.mark.asyncio
+     async def test_no_backend_is_none(self):
+@@ -619,15 +654,17 @@ class TestManager:
+     def test_a_queued_spawn_starts_on_its_backend(self):
+         mgr = _mgr()
+         mgr._should_stagger_queue = MagicMock(return_value=(True, False))  # type: ignore[method-assign]
+-        mgr.spawn("validate this finding", backend="claude")
+-        assert mgr._queue[0]["backend"] == "claude"
++        pins = dict.fromkeys(("simple", "medium", "complex"), "mini[low]")
++        mgr.spawn("validate this finding", backend="codex", worker_models=pins)
++        assert mgr._queue[0]["backend"] == "codex"
+         captured: dict[str, object] = {}
+         mgr.spawn = lambda **kw: captured.update(kw)  # type: ignore[method-assign]
+         mgr._max_concurrent = 4
+         mgr._running_count = 0
+         mgr._spawn_stagger_secs = 0.0
+         mgr._drain_queue()
+-        assert captured["backend"] == "claude"
++        assert captured["backend"] == "codex"
++        assert captured["worker_models"] == pins
+
+
+ # ── The run hands it to the factory ───────────────────────────────────────────
